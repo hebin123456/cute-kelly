@@ -15,6 +15,7 @@ import com.quitkelly.app.data.BuiltInAgents
 import com.quitkelly.app.data.ChatMessageEntity
 import com.quitkelly.app.data.ChatSessionEntity
 import com.quitkelly.app.data.PendingAttachment
+import com.quitkelly.app.util.CallAudio
 import com.quitkelly.app.util.formatNewsTime
 import java.time.LocalDate
 import java.util.UUID
@@ -51,7 +52,9 @@ data class ChatUiState(
     val callPhase: CallPhase = CallPhase.IDLE,
     val callElapsedSeconds: Long = 0L,
     val callMuted: Boolean = false,
-    val callSpeakerOn: Boolean = false
+    val callSpeakerOn: Boolean = false,
+    val callSummaryStatus: String? = null,
+    val ringStyle: Int = 0
 )
 
 /** 通话阶段：拨号 → 接通中 → 通话中。 */
@@ -64,6 +67,9 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private val currentSessionId = MutableStateFlow<String?>(null)
+
+    /** 本次通话的对话记录（用户与智能体轮次），挂断时用于生成小结。 */
+    private val callTranscript = mutableListOf<Pair<String, String>>()
 
     init {
         viewModelScope.launch {
@@ -167,6 +173,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
         container.speechInput.stop()
         container.speechInput.clearError()
 
+        callTranscript.clear()
         callTimerJob?.cancel()
         _state.update {
             it.copy(
@@ -177,7 +184,9 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 callStatus = "正在拨打…",
                 callElapsedSeconds = 0L,
                 callMuted = false,
-                callSpeakerOn = false
+                callSpeakerOn = false,
+                callSummaryStatus = null,
+                ringStyle = _state.value.ringStyle
             )
         }
         container.callAudio.enterCallMode()
@@ -187,7 +196,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
             // 拨号音
             delay(1300)
             if (!_state.value.callActive) return@launch
-            container.callAudio.playRingBack()
+            container.callAudio.playRingBack(_state.value.ringStyle)
             _state.update {
                 it.copy(callPhase = CallPhase.CONNECTING, callStatus = "正在接通…")
             }
@@ -208,8 +217,9 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    /** 挂断通话：停止一切通话资源并复位。 */
+    /** 挂断通话：停止一切通话资源并复位；有对话时异步生成小结存入记忆库。 */
     fun endCall() {
+        val hadConversation = callTranscript.isNotEmpty()
         callTimerJob?.cancel()
         container.callAudio.release()
         container.speechInput.stop()
@@ -224,9 +234,70 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 voiceError = null,
                 callStatus = "",
                 callMuted = false,
-                callSpeakerOn = false
+                callSpeakerOn = false,
+                callSummaryStatus = if (hadConversation) "正在生成通话小结…" else null
             )
         }
+        if (hadConversation) {
+            generateCallSummary()
+        }
+    }
+
+    /** 切换来电铃声样式并即时试听。 */
+    fun cycleRingStyle() {
+        val next = (_state.value.ringStyle + 1) % CallAudio.RING_STYLE_COUNT
+        _state.update { it.copy(ringStyle = next) }
+        container.callAudio.previewRing(next)
+    }
+
+    /** 根据本次通话内容生成小结并存入记忆库。 */
+    private fun generateCallSummary() {
+        viewModelScope.launch {
+            val transcriptSnapshot = callTranscript.toList()
+            val agentName = _state.value.agents.firstOrNull { it.id == _state.value.currentAgentId }?.name
+                ?: "凯小丽"
+            val apiKey = container.secretStore.apiKey()
+            if (apiKey.isBlank()) {
+                _state.update { it.copy(callSummaryStatus = "通话小结未生成：未配置 API Key") }
+                return@launch
+            }
+            val dialogue = buildString {
+                transcriptSnapshot.forEachIndexed { index, (role, content) ->
+                    append(if (role == "user") "我" else agentName)
+                    append("：").append(content.take(600)).appendLine()
+                }
+            }
+            _state.update { it.copy(callSummaryStatus = "正在生成通话小结…") }
+            val summaryResult = runCatching {
+                container.deepSeekClient.complete(
+                    apiKey = apiKey,
+                    model = container.settings.snapshot().model,
+                    messages = listOf(
+                        AiMessage(
+                            "system",
+                            "你是会议纪要助手。请把下面这段语音通话整理成简洁的中文小结：先用一句话概括主题，再分条列出关键结论、待办事项（如有）和需要记住的重要信息（数字、日期、姓名、决定）。不要编造原文没有的内容。控制在 300 字以内。"
+                        ),
+                        AiMessage("user", dialogue)
+                    ),
+                    temperature = 0.2,
+                    disableThinking = true
+                )
+            }
+            val summary = summaryResult.getOrElse {
+                "（自动生成小结失败：${it.message ?: "未知错误"}）"
+            }
+            val saved = container.memoryRepository.addCallSummary(agentName, summary, dialogue)
+            val status = if (saved.isSuccess) {
+                "通话小结已存入记忆库"
+            } else {
+                "小结已生成，但存入记忆库失败：${saved.exceptionOrNull()?.message ?: "未知错误"}"
+            }
+            _state.update { it.copy(callSummaryStatus = status) }
+        }
+    }
+
+    fun dismissCallSummaryStatus() {
+        _state.update { it.copy(callSummaryStatus = null) }
     }
 
     /** 通话计时（每秒更新）。 */
@@ -518,6 +589,9 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                         sessionId = sessionId
                     )
                 )
+                if (_state.value.callActive && text.isNotBlank()) {
+                    callTranscript.add("user" to text)
+                }
                 touchSession(sessionId, text, pending)
                 _state.update { it.copy(pendingAttachments = emptyList()) }
 
@@ -593,6 +667,9 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
 
                 val answer = builder.toString().trim()
                 if (answer.isBlank()) throw IllegalStateException("模型没有返回内容")
+                if (_state.value.callActive) {
+                    callTranscript.add("assistant" to answer)
+                }
                 val assistantId = dao.insert(
                     ChatMessageEntity(
                         role = "assistant",

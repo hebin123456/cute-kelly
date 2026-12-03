@@ -109,6 +109,39 @@ class MemoryRepository(
         }
     }
 
+    /**
+     * 保存一次语音通话的小结。内容由 AI 生成，附原始对话，便于后续检索与回顾。
+     */
+    suspend fun addCallSummary(
+        agentName: String,
+        summary: String,
+        transcript: String
+    ): Result<MemoryEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanSummary = summary.trim().ifBlank { "（本次通话未生成小结）" }
+            val content = buildString {
+                append(cleanSummary)
+                if (transcript.isNotBlank()) {
+                    appendLine().appendLine()
+                    appendLine("【通话原文】")
+                    append(transcript.take(MAX_CHARS - cleanSummary.length - 100))
+                }
+            }.take(MAX_CHARS)
+            dao.insert(
+                MemoryEntity(
+                    title = "与$agentName 的通话小结",
+                    kind = "call",
+                    sourceName = "语音通话",
+                    content = content,
+                    summary = makeSummary(cleanSummary),
+                    tags = "通话,$agentName",
+                    charCount = content.length,
+                    createdAt = System.currentTimeMillis()
+                )
+            ).let { id -> dao.getById(id)!! }
+        }
+    }
+
     suspend fun delete(id: Long) = dao.delete(id)
 
     suspend fun clearAll() = dao.clearAll()

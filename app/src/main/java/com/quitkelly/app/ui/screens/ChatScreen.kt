@@ -317,6 +317,16 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             }
         }
 
+        state.callSummaryStatus?.let { summaryStatus ->
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                MessageBanner(
+                    text = summaryStatus,
+                    isError = summaryStatus.contains("失败") || summaryStatus.contains("未配置"),
+                    onDismiss = viewModel::dismissCallSummaryStatus
+                )
+            }
+        }
+
         state.error?.let { error ->
             Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 MessageBanner(text = error, onDismiss = viewModel::dismissError)
@@ -380,6 +390,7 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             elapsedSeconds = state.callElapsedSeconds,
             muted = state.callMuted,
             speakerOn = state.callSpeakerOn,
+            ringStyle = state.ringStyle,
             partialText = state.voicePartialText,
             lastReply = state.messages.lastOrNull { it.role == "assistant" }?.content,
             speaking = speechState.speaking,
@@ -387,6 +398,7 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             onHangUp = { viewModel.endCall() },
             onToggleMute = { viewModel.toggleMute() },
             onToggleSpeaker = { viewModel.toggleSpeaker() },
+            onCycleRing = { viewModel.cycleRingStyle() },
             onDismissError = {
                 viewModel.dismissVoiceError()
                 viewModel.dismissError()
@@ -1152,6 +1164,7 @@ private fun CallScreen(
     elapsedSeconds: Long,
     muted: Boolean,
     speakerOn: Boolean,
+    ringStyle: Int,
     partialText: String,
     lastReply: String?,
     speaking: Boolean,
@@ -1159,6 +1172,7 @@ private fun CallScreen(
     onHangUp: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
+    onCycleRing: () -> Unit,
     onDismissError: () -> Unit
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "callPulse")
@@ -1246,7 +1260,18 @@ private fun CallScreen(
                 )
             }
 
-            Spacer(Modifier.height(28.dp))
+            // 来电铃声样式切换（点击试听）
+            Spacer(Modifier.height(14.dp))
+            val ringNames = listOf("经典", "轻柔", "急促")
+            TextButton(onClick = onCycleRing) {
+                Text(
+                    text = "铃声：${ringNames.getOrNull(ringStyle) ?: "经典"}（点击试听/切换）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
 
             // 实时识别文字 / 最近回复（接通后才显示）
             if (!isConnecting) {
