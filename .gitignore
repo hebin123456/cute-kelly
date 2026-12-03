@@ -8,3 +8,7 @@
 .externalNativeBuild
 .cxx
 app/build
+
+# Release 签名密钥（本地，勿提交）
+*.jks
+*.keystore
