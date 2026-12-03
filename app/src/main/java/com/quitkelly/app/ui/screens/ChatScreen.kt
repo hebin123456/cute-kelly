@@ -20,7 +20,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -106,7 +110,7 @@ import com.quitkelly.app.util.formatTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(onOpenSettings: () -> Unit) {
     val context = LocalContext.current
@@ -151,11 +155,13 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
     }
 
     val listState = rememberLazyListState()
+    val imeVisible = WindowInsets.isImeVisible
     var input by rememberSaveable { mutableStateOf("") }
     var showSessions by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ChatSessionEntity?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var showAgents by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
     var showAgentEditor by remember { mutableStateOf(false) }
     var editingAgent by remember { mutableStateOf<AgentEntity?>(null) }
     var deleteAgentTarget by remember { mutableStateOf<AgentEntity?>(null) }
@@ -179,13 +185,14 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().imePadding()) {
         KellyTopBar(
             title = currentAgent?.name ?: "凯小丽",
             subtitle = currentAgent?.description?.ifBlank { "自定义智能体" }
                 ?: currentTitle
                 ?: "财经专家智能体 · 支持图片与文件",
             actions = {
+                // 电话（常驻，高频）
                 IconButton(
                     onClick = {
                         if (!state.hasApiKey) {
@@ -201,71 +208,117 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
                             }
                         }
                     },
-                    enabled = !state.isStreaming && !state.callActive
+                    enabled = !state.isStreaming && !state.callActive,
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_call),
                         contentDescription = "语音通话",
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
-                if (speechState.speaking) {
-                    IconButton(onClick = { app.container.speechPlayer.stop() }) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_speech_stop),
-                            contentDescription = "停止朗读",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = viewModel::toggleAutoSpeak,
-                    enabled = !state.isStreaming
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_volume),
-                        contentDescription = if (state.autoSpeak) "自动语音回复：开" else "自动语音回复：关",
-                        tint = if (state.autoSpeak) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                IconButton(
-                    onClick = viewModel::toggleVoiceMode,
-                    enabled = !state.isStreaming
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_mic),
-                        contentDescription = if (state.voiceMode) "语音模式：开" else "语音模式：关",
-                        tint = if (state.voiceMode) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                // 切换智能体（常驻）
                 IconButton(
                     onClick = { showAgents = true },
-                    enabled = !state.isStreaming
+                    enabled = !state.isStreaming,
+                    modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(Icons.Filled.Person, contentDescription = "切换智能体")
+                    Icon(
+                        Icons.Filled.Person,
+                        contentDescription = "切换智能体",
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
-                IconButton(
-                    onClick = { showSessions = true },
-                    enabled = !state.isStreaming
-                ) {
-                    Icon(Icons.Filled.List, contentDescription = "对话记录")
-                }
-                IconButton(
-                    onClick = viewModel::clearChat,
-                    enabled = !state.isStreaming
-                ) {
-                    Icon(Icons.Filled.Delete, contentDescription = "清空对话")
+                // 更多菜单：收纳低频操作，给标题留足空间
+                Box {
+                    IconButton(
+                        onClick = { showMoreMenu = true },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = "更多",
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (state.voiceMode) "语音模式：开" else "语音模式：关") },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_mic),
+                                    contentDescription = null,
+                                    tint = if (state.voiceMode) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            enabled = !state.isStreaming,
+                            onClick = {
+                                showMoreMenu = false
+                                viewModel.toggleVoiceMode()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (state.autoSpeak) "自动语音回复：开" else "自动语音回复：关") },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_volume),
+                                    contentDescription = null,
+                                    tint = if (state.autoSpeak) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            enabled = !state.isStreaming,
+                            onClick = {
+                                showMoreMenu = false
+                                viewModel.toggleAutoSpeak()
+                            }
+                        )
+                        if (speechState.speaking) {
+                            DropdownMenuItem(
+                                text = { Text("停止朗读") },
+                                leadingIcon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_speech_stop),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    app.container.speechPlayer.stop()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("对话记录") },
+                            leadingIcon = {
+                                Icon(Icons.Filled.List, contentDescription = null, modifier = Modifier.size(20.dp))
+                            },
+                            enabled = !state.isStreaming,
+                            onClick = {
+                                showMoreMenu = false
+                                showSessions = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("清空对话") },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(20.dp))
+                            },
+                            enabled = !state.isStreaming,
+                            onClick = {
+                                showMoreMenu = false
+                                viewModel.clearChat()
+                            }
+                        )
+                    }
                 }
             }
         )
@@ -348,7 +401,7 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             }
         }
 
-        if (!state.isStreaming) {
+        if (!state.isStreaming && !imeVisible) {
             QuickPrompts(onPick = viewModel::send)
             Spacer(Modifier.height(6.dp))
         }
@@ -1013,9 +1066,7 @@ private fun ChatInput(
         tonalElevation = 2.dp
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .imePadding()
+            modifier = Modifier.fillMaxWidth()
         ) {
             if (pending.isNotEmpty() || importing) {
                 Spacer(Modifier.height(8.dp))
@@ -1088,7 +1139,7 @@ private fun ChatInput(
                     onValueChange = onChange,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(max = 120.dp),
+                        .heightIn(min = 48.dp, max = 48.dp),
                     placeholder = {
                         Text(
                             text = when {
@@ -1097,10 +1148,12 @@ private fun ChatInput(
                                 voiceMode -> "点麦克风说话，自动发送"
                                 else -> "发消息给$agentName…"
                             },
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     maxLines = 1,
+                    singleLine = true,
                     shape = RoundedCornerShape(22.dp),
                     enabled = enabled && !voiceMode
                 )
