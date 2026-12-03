@@ -22,6 +22,9 @@ class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
     private val _state = MutableStateFlow(SpeechState())
     val state: StateFlow<SpeechState> = _state.asStateFlow()
 
+    /** 一段语音完整朗读结束后回调（用于通话模式下自动继续聆听）。 */
+    var onFinished: (() -> Unit)? = null
+
     private var pending: Pair<String, String>? = null
     private var generation = 0
     private var chunks: List<String> = emptyList()
@@ -63,7 +66,7 @@ class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
                 if (parsed.second != chunkIndex) return
                 chunkIndex++
                 if (chunkIndex >= chunks.size) {
-                    finish()
+                    finish(notifyCompletion = true)
                 } else {
                     speakCurrentChunk(generation)
                 }
@@ -183,7 +186,7 @@ class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
-    private fun finish(error: String? = null) {
+    private fun finish(error: String? = null, notifyCompletion: Boolean = false) {
         chunks = emptyList()
         chunkIndex = 0
         _state.value = SpeechState(
@@ -193,6 +196,9 @@ class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
             activeKey = null,
             error = error
         )
+        if (notifyCompletion && error == null) {
+            onFinished?.invoke()
+        }
     }
 
     private fun parseUtteranceId(utteranceId: String?): Pair<Int, Int>? {

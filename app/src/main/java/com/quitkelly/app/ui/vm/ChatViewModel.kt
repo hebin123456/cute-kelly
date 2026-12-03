@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -44,7 +45,9 @@ data class ChatUiState(
     val autoSpeak: Boolean = true,
     val listening: Boolean = false,
     val voicePartialText: String = "",
-    val voiceError: String? = null
+    val voiceError: String? = null,
+    val callActive: Boolean = false,
+    val callStatus: String = ""
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -105,6 +108,29 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                         voiceError = voice.error
                     )
                 }
+                // 通话中识别失败（没听清/超时）时，稍后自动重新聆听，保持通话连续
+                if (_state.value.callActive && voice.error != null && !voice.listening) {
+                    scheduleRelisten(delayMs = 900)
+                }
+            }
+        }
+        // 通话中：AI 回复朗读完成后自动进入下一次聆听，形成连续对话
+        container.speechPlayer.onFinished = {
+            if (_state.value.callActive && !_state.value.isStreaming) {
+                scheduleRelisten(delayMs = 350)
+            }
+        }
+    }
+
+    /** 通话中延迟后重新开始聆听（带防重入）。 */
+    private fun scheduleRelisten(delayMs: Long) {
+        viewModelScope.launch {
+            delay(delayMs)
+            val s = _state.value
+            if (s.callActive && !s.isStreaming && !s.listening) {
+                container.speechInput.clearError()
+                _state.update { it.copy(callStatus = "正在聆听…", voiceError = null) }
+                container.speechInput.start { text -> send(text) }
             }
         }
     }
@@ -113,6 +139,47 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
         val next = !_state.value.voiceMode
         if (!next) container.speechInput.stop()
         _state.update { it.copy(voiceMode = next) }
+    }
+
+    /** 进入语音通话：强制开启语音输入和自动朗读，并立即开始聆听。 */
+    fun startCall() {
+        if (_state.value.isStreaming) return
+        if (container.secretStore.apiKey().isBlank()) {
+            _state.update {
+                it.copy(
+                    error = "请先配置 DeepSeek API Key 再拨打电话",
+                    hasApiKey = false
+                )
+            }
+            return
+        }
+        container.speechPlayer.stop()
+        container.speechInput.clearError()
+        _state.update {
+            it.copy(
+                callActive = true,
+                voiceMode = true,
+                autoSpeak = true,
+                callStatus = "正在聆听…"
+            )
+        }
+        container.speechInput.start { text -> send(text) }
+    }
+
+    /** 挂断通话：停止识别与朗读，关闭语音模式。 */
+    fun endCall() {
+        container.speechInput.stop()
+        container.speechPlayer.stop()
+        _state.update {
+            it.copy(
+                callActive = false,
+                voiceMode = false,
+                listening = false,
+                voicePartialText = "",
+                voiceError = null,
+                callStatus = ""
+            )
+        }
     }
 
     fun toggleAutoSpeak() {
@@ -354,7 +421,13 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
 
         viewModelScope.launch {
             _state.update {
-                it.copy(isStreaming = true, streamingText = "", error = null, hasApiKey = true)
+                it.copy(
+                    isStreaming = true,
+                    streamingText = "",
+                    error = null,
+                    hasApiKey = true,
+                    callStatus = if (it.callActive) "思考中…" else it.callStatus
+                )
             }
             try {
                 val dao = container.database.chatDao()
@@ -461,6 +534,9 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
 
                 // 语音模式下自动朗读回复
                 if (_state.value.voiceMode && _state.value.autoSpeak) {
+                    if (_state.value.callActive) {
+                        _state.update { it.copy(callStatus = "回答中…") }
+                    }
                     container.speechPlayer.speak("chat:$assistantId", answer)
                 }
             } catch (t: Throwable) {
@@ -471,6 +547,8 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                         error = t.message ?: "请求失败，请稍后重试"
                     )
                 }
+                // 通话中出错也要回到聆听，避免通话卡死
+                if (_state.value.callActive) scheduleRelisten(delayMs = 1200)
             }
         }
     }

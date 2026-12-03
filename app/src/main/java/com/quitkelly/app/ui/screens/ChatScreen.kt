@@ -5,6 +5,11 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
@@ -67,6 +72,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -125,6 +131,12 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
         if (granted) viewModel.startVoiceInput()
     }
 
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) viewModel.startCall()
+    }
+
     fun requestVoiceInput() {
         if (!state.voiceMode) return
         val granted = ContextCompat.checkSelfPermission(
@@ -165,6 +177,7 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
         KellyTopBar(
             title = currentAgent?.name ?: "凯小丽",
@@ -172,6 +185,30 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
                 ?: currentTitle
                 ?: "财经专家智能体 · 支持图片与文件",
             actions = {
+                IconButton(
+                    onClick = {
+                        if (!state.hasApiKey) {
+                            onOpenSettings()
+                        } else {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                viewModel.startCall()
+                            } else {
+                                callPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    },
+                    enabled = !state.isStreaming && !state.callActive
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_call),
+                        contentDescription = "语音通话",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
                 if (speechState.speaking) {
                     IconButton(onClick = { app.container.speechPlayer.stop() }) {
                         Icon(
@@ -331,6 +368,24 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             onVoiceClick = { requestVoiceInput() },
             onVoiceStop = viewModel::stopVoiceInput
         )
+    }
+
+    if (state.callActive) {
+        CallScreen(
+            agentName = currentAgent?.name ?: "凯小丽",
+            agentEmoji = currentAgent?.emoji ?: "📈",
+            status = state.callStatus,
+            partialText = state.voicePartialText,
+            lastReply = state.messages.lastOrNull { it.role == "assistant" }?.content,
+            speaking = speechState.speaking,
+            error = state.voiceError ?: state.error,
+            onHangUp = { viewModel.endCall() },
+            onDismissError = {
+                viewModel.dismissVoiceError()
+                viewModel.dismissError()
+            }
+        )
+    }
     }
 
     if (showAgents) {
@@ -1076,6 +1131,139 @@ private fun AttachmentImage(path: String, modifier: Modifier = Modifier) {
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+/** 语音通话全屏界面：像打电话一样与智能体连续对话。 */
+@Composable
+private fun CallScreen(
+    agentName: String,
+    agentEmoji: String,
+    status: String,
+    partialText: String,
+    lastReply: String?,
+    speaking: Boolean,
+    error: String?,
+    onHangUp: () -> Unit,
+    onDismissError: () -> Unit
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "callPulse")
+    val pulse by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "callPulse"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(enabled = false) { }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp, vertical = 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "语音通话",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(48.dp))
+
+            // 头像 + 呼吸动画（聆听或说话时脉动）
+            val avatarScale = if (speaking || status.contains("聆听")) pulse else 1f
+            Box(contentAlignment = Alignment.Center) {
+                Surface(
+                    modifier = Modifier
+                        .size(112.dp)
+                        .clip(CircleShape)
+                        .scale(avatarScale),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                ) { }
+                Surface(
+                    modifier = Modifier
+                        .size(96.dp)
+                        .clip(CircleShape),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(agentEmoji, style = MaterialTheme.typography.displayMedium)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+            Text(agentName, style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = status.ifBlank { "通话中" },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            Spacer(Modifier.height(32.dp))
+
+            // 实时识别文字 / 最近回复
+            val bubbleText = when {
+                partialText.isNotBlank() -> partialText
+                !lastReply.isNullOrBlank() -> lastReply
+                else -> null
+            }
+            if (bubbleText != null) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = bubbleText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(18.dp),
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (error != null) {
+                Spacer(Modifier.height(12.dp))
+                MessageBanner(text = error, onDismiss = onDismissError)
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            Text(
+                text = "直接说话即可交流，无需点发送",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(20.dp))
+
+            // 挂断按钮
+            IconButton(
+                onClick = onHangUp,
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.error)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_call_end),
+                    contentDescription = "挂断",
+                    tint = MaterialTheme.colorScheme.onError,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Text("挂断", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
