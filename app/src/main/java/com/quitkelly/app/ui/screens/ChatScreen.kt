@@ -178,9 +178,10 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
     }
 
     val itemCount = state.messages.size + (if (state.isStreaming) 1 else 0)
-    LaunchedEffect(itemCount, state.streamingText.length) {
+    LaunchedEffect(itemCount, state.streamingText.length, imeVisible) {
         if (itemCount > 0) {
-            runCatching { listState.scrollToItem(itemCount - 1) }
+            // 键盘弹起/内容变化时重新滚到底部，避免最后一条消息被输入区遮挡
+            runCatching { listState.animateScrollToItem(itemCount - 1) }
         }
     }
 
@@ -335,12 +336,41 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             }
         }
 
+        // 提示横幅放在消息列表上方，避免挤压底部消息导致遮挡
+        state.callSummaryStatus?.let { summaryStatus ->
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                MessageBanner(
+                    text = summaryStatus,
+                    isError = summaryStatus.contains("失败") || summaryStatus.contains("未配置"),
+                    onDismiss = viewModel::dismissCallSummaryStatus
+                )
+            }
+        }
+        state.error?.let { error ->
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                MessageBanner(text = error, onDismiss = viewModel::dismissError)
+            }
+        }
+        speechState.error?.let { error ->
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                MessageBanner(
+                    text = error,
+                    onDismiss = { app.container.speechPlayer.clearError() }
+                )
+            }
+        }
+        state.voiceError?.let { error ->
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                MessageBanner(text = error, onDismiss = viewModel::dismissVoiceError)
+            }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (state.messages.isEmpty() && !state.isStreaming) {
@@ -367,37 +397,6 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             }
             if (state.isStreaming) {
                 item { StreamingRow(state.streamingText, currentAgent?.name ?: "凯小丽") }
-            }
-        }
-
-        state.callSummaryStatus?.let { summaryStatus ->
-            Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                MessageBanner(
-                    text = summaryStatus,
-                    isError = summaryStatus.contains("失败") || summaryStatus.contains("未配置"),
-                    onDismiss = viewModel::dismissCallSummaryStatus
-                )
-            }
-        }
-
-        state.error?.let { error ->
-            Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                MessageBanner(text = error, onDismiss = viewModel::dismissError)
-            }
-        }
-
-        speechState.error?.let { error ->
-            Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                MessageBanner(
-                    text = error,
-                    onDismiss = { app.container.speechPlayer.clearError() }
-                )
-            }
-        }
-
-        state.voiceError?.let { error ->
-            Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                MessageBanner(text = error, onDismiss = viewModel::dismissVoiceError)
             }
         }
 
@@ -445,8 +444,9 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             speakerOn = state.callSpeakerOn,
             ringStyle = state.ringStyle,
             partialText = state.voicePartialText,
-            lastReply = state.messages.lastOrNull { it.role == "assistant" }?.content,
+            dialogue = state.callDialogue,
             speaking = speechState.speaking,
+            bargeInArmed = state.bargeInArmed,
             error = state.voiceError ?: state.error,
             onHangUp = { viewModel.endCall() },
             onToggleMute = { viewModel.toggleMute() },
@@ -1219,8 +1219,9 @@ private fun CallScreen(
     speakerOn: Boolean,
     ringStyle: Int,
     partialText: String,
-    lastReply: String?,
+    dialogue: List<Pair<String, String>>,
     speaking: Boolean,
+    bargeInArmed: Boolean,
     error: String?,
     onHangUp: () -> Unit,
     onToggleMute: () -> Unit,
@@ -1326,28 +1327,76 @@ private fun CallScreen(
 
             Spacer(Modifier.height(12.dp))
 
-            // 实时识别文字 / 最近回复（接通后才显示）
-            if (!isConnecting) {
-                val bubbleText = when {
-                    partialText.isNotBlank() -> partialText
-                    !lastReply.isNullOrBlank() -> lastReply
-                    else -> null
+            // 通话对话记录：可滚动查看完整内容，自动滚到底部
+            val callListState = rememberLazyListState()
+            LaunchedEffect(dialogue.size, partialText) {
+                if (dialogue.isNotEmpty()) {
+                    runCatching { callListState.animateScrollToItem(dialogue.size - 1) }
                 }
-                if (bubbleText != null) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = bubbleText,
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.padding(18.dp),
-                            maxLines = 6,
-                            overflow = TextOverflow.Ellipsis
-                        )
+            }
+            if (!isConnecting) {
+                LazyColumn(
+                    state = callListState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 8.dp)
+                ) {
+                    items(dialogue.size) { index ->
+                        val (role, text) = dialogue[index]
+                        val isUser = role == "user"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isUser) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                contentColor = if (isUser) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.widthIn(max = 320.dp)
+                            ) {
+                                Text(
+                                    text = text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+                    // 正在聆听时的实时识别文字（临时气泡）
+                    if (partialText.isNotBlank()) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Start
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    Text(
+                                        text = partialText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
+            } else {
+                Spacer(Modifier.weight(1f))
             }
 
             if (error != null) {
@@ -1355,12 +1404,13 @@ private fun CallScreen(
                 MessageBanner(text = error, onDismiss = onDismissError)
             }
 
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(8.dp))
 
             Text(
-                text = "直接说话即可交流，无需点发送",
+                text = if (bargeInArmed) "回复中 · 直接开口即可打断" else "直接说话即可交流，无需点发送",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (bargeInArmed) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(20.dp))
 

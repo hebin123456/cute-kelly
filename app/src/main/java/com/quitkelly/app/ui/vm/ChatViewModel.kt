@@ -54,7 +54,11 @@ data class ChatUiState(
     val callMuted: Boolean = false,
     val callSpeakerOn: Boolean = false,
     val callSummaryStatus: String? = null,
-    val ringStyle: Int = 0
+    val ringStyle: Int = 0,
+    /** 本次通话的对话轮次（role to text），用于通话界面滚动展示。 */
+    val callDialogue: List<Pair<String, String>> = emptyList(),
+    /** 朗读中是否允许说话打断（barge-in）。 */
+    val bargeInArmed: Boolean = false
 )
 
 /** 通话阶段：拨号 → 接通中 → 通话中。 */
@@ -70,6 +74,11 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
 
     /** 本次通话的对话记录（用户与智能体轮次），挂断时用于生成小结。 */
     private val callTranscript = mutableListOf<Pair<String, String>>()
+
+    /** 当前正在朗读的文本（归一化），用于 barge-in 时区分用户插话与 TTS 回声。 */
+    private var speakingText = ""
+    private fun normalizeForMatch(text: String): String =
+        text.replace(Regex("[，。！？、；：,.!?;:\\s#*\\-`|]"), "")
 
     init {
         viewModelScope.launch {
@@ -121,20 +130,56 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                         voiceError = voice.error
                     )
                 }
+                val s = _state.value
+                // Barge-in：朗读期间用户开口（识别到非回声的文字），立即停止朗读转入聆听
+                if (s.callActive && s.callPhase == CallPhase.IN_CALL && !s.callMuted &&
+                    s.bargeInArmed && voice.partialText.length >= 2 &&
+                    !isEchoOfSpeech(voice.partialText)
+                ) {
+                    container.speechPlayer.stop()
+                    speakingText = ""
+                    _state.update {
+                        it.copy(
+                            bargeInArmed = false,
+                            callStatus = "正在聆听…",
+                            voicePartialText = ""
+                        )
+                    }
+                    // 识别会话继续，用户说完会通过 onResult 自动发送；这里不再重启识别
+                }
                 // 通话中识别失败（没听清/超时）时，稍后自动重新聆听，保持通话连续
                 if (_state.value.callActive && _state.value.callPhase == CallPhase.IN_CALL &&
-                    !_state.value.callMuted && voice.error != null && !voice.listening) {
+                    !_state.value.callMuted && !_state.value.bargeInArmed &&
+                    voice.error != null && !voice.listening) {
                     scheduleRelisten(delayMs = 900)
                 }
             }
         }
         // 通话中：AI 回复朗读完成后自动进入下一次聆听，形成连续对话
         container.speechPlayer.onFinished = {
-            if (_state.value.callActive && _state.value.callPhase == CallPhase.IN_CALL &&
-                !_state.value.callMuted && !_state.value.isStreaming) {
-                scheduleRelisten(delayMs = 350)
+            val s = _state.value
+            if (s.callActive && s.callPhase == CallPhase.IN_CALL &&
+                !s.callMuted && !s.isStreaming) {
+                if (s.bargeInArmed) {
+                    // 朗读时已开启识别（barge-in）：正常读完说明用户没插话，
+                    // 清掉标记；若识别仍在监听则复用，否则重新聆听。
+                    speakingText = ""
+                    _state.update { it.copy(bargeInArmed = false) }
+                    if (!s.listening) scheduleRelisten(delayMs = 350)
+                } else {
+                    scheduleRelisten(delayMs = 350)
+                }
             }
         }
+    }
+
+    /** 判断识别到的文字是否只是当前 TTS 朗读内容的回声（前若干字重合）。 */
+    private fun isEchoOfSpeech(partial: String): Boolean {
+        if (speakingText.isBlank()) return false
+        val p = normalizeForMatch(partial)
+        if (p.length < 3) return false
+        val sample = p.take(minOf(6, p.length))
+        return speakingText.contains(sample)
     }
 
     /** 通话中延迟后重新开始聆听（带防重入）。 */
@@ -178,6 +223,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
         _state.update {
             it.copy(
                 callActive = true,
+                callDialogue = emptyList(),
                 voiceMode = true,
                 autoSpeak = true,
                 callPhase = CallPhase.DIALING,
@@ -224,6 +270,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
         container.callAudio.release()
         container.speechInput.stop()
         container.speechPlayer.stop()
+        speakingText = ""
         _state.update {
             it.copy(
                 callActive = false,
@@ -235,6 +282,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 callStatus = "",
                 callMuted = false,
                 callSpeakerOn = false,
+                bargeInArmed = false,
                 callSummaryStatus = if (hadConversation) "正在生成通话小结…" else null
             )
         }
@@ -591,6 +639,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 )
                 if (_state.value.callActive && text.isNotBlank()) {
                     callTranscript.add("user" to text)
+                    _state.update { it.copy(callDialogue = callTranscript.toList()) }
                 }
                 touchSession(sessionId, text, pending)
                 _state.update { it.copy(pendingAttachments = emptyList()) }
@@ -669,6 +718,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 if (answer.isBlank()) throw IllegalStateException("模型没有返回内容")
                 if (_state.value.callActive) {
                     callTranscript.add("assistant" to answer)
+                    _state.update { it.copy(callDialogue = callTranscript.toList()) }
                 }
                 val assistantId = dao.insert(
                     ChatMessageEntity(
@@ -687,7 +737,15 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
 
                 // 语音模式下自动朗读回复
                 if (_state.value.voiceMode && _state.value.autoSpeak) {
-                    if (_state.value.callActive) {
+                    if (_state.value.callActive && !_state.value.callMuted) {
+                        // 通话中：朗读时同步开启识别，用户随时开口即可打断（barge-in）
+                        speakingText = normalizeForMatch(answer)
+                        _state.update {
+                            it.copy(callStatus = "回答中…（可直接插话）", bargeInArmed = true)
+                        }
+                        container.speechInput.clearError()
+                        container.speechInput.start { text -> send(text) }
+                    } else if (_state.value.callActive) {
                         _state.update { it.copy(callStatus = "回答中…") }
                     }
                     container.speechPlayer.speak("chat:$assistantId", answer)
