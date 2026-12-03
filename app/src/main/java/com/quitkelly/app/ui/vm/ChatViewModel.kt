@@ -47,8 +47,15 @@ data class ChatUiState(
     val voicePartialText: String = "",
     val voiceError: String? = null,
     val callActive: Boolean = false,
-    val callStatus: String = ""
+    val callStatus: String = "",
+    val callPhase: CallPhase = CallPhase.IDLE,
+    val callElapsedSeconds: Long = 0L,
+    val callMuted: Boolean = false,
+    val callSpeakerOn: Boolean = false
 )
+
+/** 通话阶段：拨号 → 接通中 → 通话中。 */
+enum class CallPhase { IDLE, DIALING, CONNECTING, IN_CALL }
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel(private val container: AppContainer) : ViewModel() {
@@ -109,14 +116,16 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                     )
                 }
                 // 通话中识别失败（没听清/超时）时，稍后自动重新聆听，保持通话连续
-                if (_state.value.callActive && voice.error != null && !voice.listening) {
+                if (_state.value.callActive && _state.value.callPhase == CallPhase.IN_CALL &&
+                    !_state.value.callMuted && voice.error != null && !voice.listening) {
                     scheduleRelisten(delayMs = 900)
                 }
             }
         }
         // 通话中：AI 回复朗读完成后自动进入下一次聆听，形成连续对话
         container.speechPlayer.onFinished = {
-            if (_state.value.callActive && !_state.value.isStreaming) {
+            if (_state.value.callActive && _state.value.callPhase == CallPhase.IN_CALL &&
+                !_state.value.callMuted && !_state.value.isStreaming) {
                 scheduleRelisten(delayMs = 350)
             }
         }
@@ -127,7 +136,8 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             delay(delayMs)
             val s = _state.value
-            if (s.callActive && !s.isStreaming && !s.listening) {
+            if (s.callActive && !s.callMuted && s.callPhase == CallPhase.IN_CALL &&
+                !s.isStreaming && !s.listening) {
                 container.speechInput.clearError()
                 _state.update { it.copy(callStatus = "正在聆听…", voiceError = null) }
                 container.speechInput.start { text -> send(text) }
@@ -141,9 +151,9 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
         _state.update { it.copy(voiceMode = next) }
     }
 
-    /** 进入语音通话：强制开启语音输入和自动朗读，并立即开始聆听。 */
+    /** 进入语音通话：模拟真实拨号流程（拨号音 → 接通中 → 问候 → 开始聆听）。 */
     fun startCall() {
-        if (_state.value.isStreaming) return
+        if (_state.value.isStreaming || _state.value.callActive) return
         if (container.secretStore.apiKey().isBlank()) {
             _state.update {
                 it.copy(
@@ -154,32 +164,98 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
         container.speechPlayer.stop()
+        container.speechInput.stop()
         container.speechInput.clearError()
+
+        callTimerJob?.cancel()
         _state.update {
             it.copy(
                 callActive = true,
                 voiceMode = true,
                 autoSpeak = true,
-                callStatus = "正在聆听…"
+                callPhase = CallPhase.DIALING,
+                callStatus = "正在拨打…",
+                callElapsedSeconds = 0L,
+                callMuted = false,
+                callSpeakerOn = false
             )
         }
-        container.speechInput.start { text -> send(text) }
+        container.callAudio.enterCallMode()
+        container.callAudio.playDialTone()
+
+        callTimerJob = viewModelScope.launch {
+            // 拨号音
+            delay(1300)
+            if (!_state.value.callActive) return@launch
+            container.callAudio.playRingBack()
+            _state.update {
+                it.copy(callPhase = CallPhase.CONNECTING, callStatus = "正在接通…")
+            }
+            // 等待接通
+            delay(1700)
+            if (!_state.value.callActive) return@launch
+            container.callAudio.stopTone()
+            container.callAudio.playConnectedBeep()
+            _state.update {
+                it.copy(callPhase = CallPhase.IN_CALL, callStatus = "正在聆听…")
+            }
+            // 智能体问候语，读完自动进入聆听
+            val name = _state.value.agents.firstOrNull { it.id == _state.value.currentAgentId }?.name
+                ?: "凯小丽"
+            container.speechPlayer.speak("call:greeting", "您好，我是$name，请讲。")
+            // 启动通话计时
+            startCallTimer()
+        }
     }
 
-    /** 挂断通话：停止识别与朗读，关闭语音模式。 */
+    /** 挂断通话：停止一切通话资源并复位。 */
     fun endCall() {
+        callTimerJob?.cancel()
+        container.callAudio.release()
         container.speechInput.stop()
         container.speechPlayer.stop()
         _state.update {
             it.copy(
                 callActive = false,
+                callPhase = CallPhase.IDLE,
                 voiceMode = false,
                 listening = false,
                 voicePartialText = "",
                 voiceError = null,
-                callStatus = ""
+                callStatus = "",
+                callMuted = false,
+                callSpeakerOn = false
             )
         }
+    }
+
+    /** 通话计时（每秒更新）。 */
+    private var callTimerJob: kotlinx.coroutines.Job? = null
+    private fun startCallTimer() {
+        callTimerJob = viewModelScope.launch {
+            while (_state.value.callActive && _state.value.callPhase == CallPhase.IN_CALL) {
+                delay(1000)
+                _state.update { it.copy(callElapsedSeconds = it.callElapsedSeconds + 1) }
+            }
+        }
+    }
+
+    /** 通话中静音：停止识别；取消静音时恢复聆听。 */
+    fun toggleMute() {
+        val next = !_state.value.callMuted
+        if (next) {
+            container.speechInput.stop()
+        } else if (_state.value.callActive && _state.value.callPhase == CallPhase.IN_CALL) {
+            scheduleRelisten(delayMs = 200)
+        }
+        _state.update { it.copy(callMuted = next) }
+    }
+
+    /** 切换免提/听筒。 */
+    fun toggleSpeaker() {
+        val next = !_state.value.callSpeakerOn
+        container.callAudio.setSpeaker(next)
+        _state.update { it.copy(callSpeakerOn = next) }
     }
 
     fun toggleAutoSpeak() {

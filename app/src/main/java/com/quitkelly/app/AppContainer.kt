@@ -10,6 +10,7 @@ import com.quitkelly.app.data.NewsRepository
 import com.quitkelly.app.data.SecretStore
 import com.quitkelly.app.data.SettingsRepository
 import com.quitkelly.app.domain.DigestGenerator
+import com.quitkelly.app.util.CallAudio
 import com.quitkelly.app.util.SpeechInput
 import com.quitkelly.app.util.SpeechPlayer
 import java.util.concurrent.TimeUnit
@@ -30,6 +31,8 @@ class AppContainer(context: Context) {
     val speechPlayer = SpeechPlayer(appContext)
 
     val speechInput = SpeechInput(appContext)
+
+    val callAudio = CallAudio(appContext)
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)

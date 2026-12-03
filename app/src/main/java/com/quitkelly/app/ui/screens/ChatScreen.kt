@@ -100,6 +100,7 @@ import com.quitkelly.app.ui.components.KellyAvatar
 import com.quitkelly.app.ui.components.KellyTopBar
 import com.quitkelly.app.ui.components.MarkdownText
 import com.quitkelly.app.ui.components.MessageBanner
+import com.quitkelly.app.ui.vm.CallPhase
 import com.quitkelly.app.ui.vm.ChatViewModel
 import com.quitkelly.app.util.formatTime
 import kotlinx.coroutines.Dispatchers
@@ -375,11 +376,17 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             agentName = currentAgent?.name ?: "凯小丽",
             agentEmoji = currentAgent?.emoji ?: "📈",
             status = state.callStatus,
+            phase = state.callPhase,
+            elapsedSeconds = state.callElapsedSeconds,
+            muted = state.callMuted,
+            speakerOn = state.callSpeakerOn,
             partialText = state.voicePartialText,
             lastReply = state.messages.lastOrNull { it.role == "assistant" }?.content,
             speaking = speechState.speaking,
             error = state.voiceError ?: state.error,
             onHangUp = { viewModel.endCall() },
+            onToggleMute = { viewModel.toggleMute() },
+            onToggleSpeaker = { viewModel.toggleSpeaker() },
             onDismissError = {
                 viewModel.dismissVoiceError()
                 viewModel.dismissError()
@@ -1141,11 +1148,17 @@ private fun CallScreen(
     agentName: String,
     agentEmoji: String,
     status: String,
+    phase: CallPhase,
+    elapsedSeconds: Long,
+    muted: Boolean,
+    speakerOn: Boolean,
     partialText: String,
     lastReply: String?,
     speaking: Boolean,
     error: String?,
     onHangUp: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit,
     onDismissError: () -> Unit
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "callPulse")
@@ -1158,6 +1171,7 @@ private fun CallScreen(
         ),
         label = "callPulse"
     )
+    val isConnecting = phase == CallPhase.DIALING || phase == CallPhase.CONNECTING
 
     Box(
         modifier = Modifier
@@ -1176,10 +1190,10 @@ private fun CallScreen(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(48.dp))
+            Spacer(Modifier.height(44.dp))
 
-            // 头像 + 呼吸动画（聆听或说话时脉动）
-            val avatarScale = if (speaking || status.contains("聆听")) pulse else 1f
+            // 头像：拨号/接通阶段呼吸脉动，通话中聆听/说话时脉动
+            val avatarScale = if (isConnecting || speaking || status.contains("聆听")) pulse else 1f
             Box(contentAlignment = Alignment.Center) {
                 Surface(
                     modifier = Modifier
@@ -1203,33 +1217,58 @@ private fun CallScreen(
             Spacer(Modifier.height(24.dp))
             Text(agentName, style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = status.ifBlank { "通话中" },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
 
-            Spacer(Modifier.height(32.dp))
-
-            // 实时识别文字 / 最近回复
-            val bubbleText = when {
-                partialText.isNotBlank() -> partialText
-                !lastReply.isNullOrBlank() -> lastReply
-                else -> null
+            if (isConnecting) {
+                // 拨号/接通中：动态省略号 + 通话计时起点
+                Text(
+                    text = status.ifBlank { "正在接通…" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "· · ·",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                )
+            } else {
+                // 通话中：状态 + 计时
+                Text(
+                    text = status.ifBlank { "通话中" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = formatCallDuration(elapsedSeconds),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            if (bubbleText != null) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = bubbleText,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.padding(18.dp),
-                        maxLines = 6,
-                        overflow = TextOverflow.Ellipsis
-                    )
+
+            Spacer(Modifier.height(28.dp))
+
+            // 实时识别文字 / 最近回复（接通后才显示）
+            if (!isConnecting) {
+                val bubbleText = when {
+                    partialText.isNotBlank() -> partialText
+                    !lastReply.isNullOrBlank() -> lastReply
+                    else -> null
+                }
+                if (bubbleText != null) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = bubbleText,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(18.dp),
+                            maxLines = 6,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -1247,23 +1286,104 @@ private fun CallScreen(
             )
             Spacer(Modifier.height(20.dp))
 
-            // 挂断按钮
-            IconButton(
-                onClick = onHangUp,
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.error)
+            // 控制按钮：静音 / 挂断 / 免提
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_call_end),
-                    contentDescription = "挂断",
-                    tint = MaterialTheme.colorScheme.onError,
-                    modifier = Modifier.size(32.dp)
-                )
+                // 静音
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    IconButton(
+                        onClick = onToggleMute,
+                        enabled = !isConnecting,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (muted) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (muted) R.drawable.ic_mic_off else R.drawable.ic_mic
+                            ),
+                            contentDescription = if (muted) "取消静音" else "静音",
+                            tint = if (muted) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (muted) "已静音" else "静音",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Spacer(Modifier.width(32.dp))
+
+                // 挂断
+                IconButton(
+                    onClick = onHangUp,
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.error)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_call_end),
+                        contentDescription = "挂断",
+                        tint = MaterialTheme.colorScheme.onError,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+
+                Spacer(Modifier.width(32.dp))
+
+                // 免提
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    IconButton(
+                        onClick = onToggleSpeaker,
+                        enabled = !isConnecting,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (speakerOn) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_speaker),
+                            contentDescription = if (speakerOn) "关闭免提" else "开启免提",
+                            tint = if (speakerOn) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (speakerOn) "免提中" else "免提",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-            Spacer(Modifier.height(12.dp))
-            Text("挂断", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+/** 把秒数格式化为 mm:ss（超过一小时显示 h:mm:ss）。 */
+private fun formatCallDuration(totalSeconds: Long): String {
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%02d:%02d".format(minutes, seconds)
     }
 }
