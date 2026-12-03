@@ -174,6 +174,9 @@ class AttachmentStore(context: Context) {
         return compressToDataUrl(bitmap)
     }
 
+    /** 把 PDF 前几页渲染成 data URL 图片，供其它模块（如记忆库）交给 AI 识别 */
+    fun renderPdfImages(path: String): List<String> = encodePdfPages(path)
+
     private fun encodePdfPages(path: String): List<String> {
         val result = mutableListOf<String>()
         val file = File(path)

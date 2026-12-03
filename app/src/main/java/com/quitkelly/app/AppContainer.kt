@@ -4,10 +4,13 @@ import android.content.Context
 import com.quitkelly.app.ai.DeepSeekClient
 import com.quitkelly.app.data.AppDatabase
 import com.quitkelly.app.data.AttachmentStore
+import com.quitkelly.app.data.MemoryExtractor
+import com.quitkelly.app.data.MemoryRepository
 import com.quitkelly.app.data.NewsRepository
 import com.quitkelly.app.data.SecretStore
 import com.quitkelly.app.data.SettingsRepository
 import com.quitkelly.app.domain.DigestGenerator
+import com.quitkelly.app.util.SpeechInput
 import com.quitkelly.app.util.SpeechPlayer
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
@@ -26,6 +29,8 @@ class AppContainer(context: Context) {
 
     val speechPlayer = SpeechPlayer(appContext)
 
+    val speechInput = SpeechInput(appContext)
+
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
@@ -35,6 +40,16 @@ class AppContainer(context: Context) {
     val newsRepository = NewsRepository(database.newsDao(), settings, httpClient)
 
     val deepSeekClient = DeepSeekClient(httpClient)
+
+    val memoryRepository = MemoryRepository(
+        context = appContext,
+        dao = database.memoryDao(),
+        extractor = MemoryExtractor(appContext),
+        attachmentStore = attachmentStore,
+        deepSeekClient = deepSeekClient,
+        secretStore = secretStore,
+        settings = settings
+    )
 
     val digestGenerator = DigestGenerator(
         newsRepository = newsRepository,

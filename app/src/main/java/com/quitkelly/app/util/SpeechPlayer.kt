@@ -81,7 +81,7 @@ class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
         _state.value = SpeechState(ready = true)
         pending?.let { (key, text) ->
             pending = null
-            speak(key, text)
+            speakInternal(key, text)
         }
     }
 
@@ -90,9 +90,12 @@ class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
         if (current.speaking && current.activeKey == key) {
             stop()
         } else {
-            speak(key, text)
+            speakInternal(key, text)
         }
     }
+
+    /** 直接朗读一段文本（用于语音模式下的自动回复） */
+    fun speak(key: String, text: String) = speakInternal(key, text)
 
     fun pause() {
         val current = _state.value
@@ -121,7 +124,7 @@ class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
         _state.value = _state.value.copy(error = null)
     }
 
-    private fun speak(key: String, text: String) {
+    private fun speakInternal(key: String, text: String) {
         if (!_state.value.ready) {
             if (_state.value.error == null) {
                 pending = key to text

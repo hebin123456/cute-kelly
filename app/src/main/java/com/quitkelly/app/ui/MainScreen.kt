@@ -8,6 +8,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -22,10 +23,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.quitkelly.app.ui.screens.ChatScreen
 import com.quitkelly.app.ui.screens.DailyScreen
+import com.quitkelly.app.ui.screens.MemoryScreen
 import com.quitkelly.app.ui.screens.SettingsScreen
 
 private const val ROUTE_DAILY = "daily"
 private const val ROUTE_CHAT = "chat"
+private const val ROUTE_MEMORY = "memory"
 private const val ROUTE_SETTINGS = "settings"
 
 private data class Destination(
@@ -37,6 +40,7 @@ private data class Destination(
 private val destinations = listOf(
     Destination(ROUTE_DAILY, "日报", Icons.Filled.Home),
     Destination(ROUTE_CHAT, "专家", Icons.Filled.Person),
+    Destination(ROUTE_MEMORY, "记忆", Icons.Filled.Star),
     Destination(ROUTE_SETTINGS, "设置", Icons.Filled.Settings)
 )
 
@@ -76,6 +80,8 @@ fun MainScreen() {
                 ROUTE_CHAT -> ChatScreen(
                     onOpenSettings = { currentRoute = ROUTE_SETTINGS }
                 )
+
+                ROUTE_MEMORY -> MemoryScreen()
 
                 ROUTE_SETTINGS -> SettingsScreen()
 

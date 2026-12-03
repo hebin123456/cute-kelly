@@ -39,7 +39,12 @@ data class ChatUiState(
     val error: String? = null,
     val hasApiKey: Boolean = true,
     val pendingAttachments: List<PendingAttachment> = emptyList(),
-    val importingAttachment: Boolean = false
+    val importingAttachment: Boolean = false,
+    val voiceMode: Boolean = false,
+    val autoSpeak: Boolean = true,
+    val listening: Boolean = false,
+    val voicePartialText: String = "",
+    val voiceError: String? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -91,6 +96,42 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(hasApiKey = container.secretStore.apiKey().isNotBlank()) }
         }
+        viewModelScope.launch {
+            container.speechInput.state.collect { voice ->
+                _state.update {
+                    it.copy(
+                        listening = voice.listening,
+                        voicePartialText = voice.partialText,
+                        voiceError = voice.error
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleVoiceMode() {
+        val next = !_state.value.voiceMode
+        if (!next) container.speechInput.stop()
+        _state.update { it.copy(voiceMode = next) }
+    }
+
+    fun toggleAutoSpeak() {
+        _state.update { it.copy(autoSpeak = !it.autoSpeak) }
+    }
+
+    /** 开始语音输入，识别成功后自动发送。权限由 UI 层申请后调用此方法。 */
+    fun startVoiceInput() {
+        if (_state.value.isStreaming) return
+        container.speechInput.clearError()
+        container.speechInput.start { text -> send(text) }
+    }
+
+    fun stopVoiceInput() {
+        container.speechInput.stop()
+    }
+
+    fun dismissVoiceError() {
+        container.speechInput.clearError()
     }
 
     fun refreshKeyState() {
@@ -358,6 +399,10 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                     ?: container.database.agentDao().byId(BuiltInAgents.DEFAULT_ID)
                 val persona = agent?.systemPrompt ?: BuiltInAgents.DEFAULT_PERSONA
 
+                val memoryContext = runCatching {
+                    container.memoryRepository.buildMemoryContext(text)
+                }.getOrDefault("")
+
                 val messages = buildList {
                     add(
                         AiMessage(
@@ -367,7 +412,8 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                                 date = today.toString(),
                                 digestDate = digest?.date,
                                 digest = digest?.content,
-                                headlines = headlines
+                                headlines = headlines,
+                                memoryContext = memoryContext
                             )
                         )
                     )
@@ -398,7 +444,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
 
                 val answer = builder.toString().trim()
                 if (answer.isBlank()) throw IllegalStateException("模型没有返回内容")
-                dao.insert(
+                val assistantId = dao.insert(
                     ChatMessageEntity(
                         role = "assistant",
                         content = answer,
@@ -412,6 +458,11 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                     )
                 }
                 _state.update { it.copy(isStreaming = false, streamingText = "") }
+
+                // 语音模式下自动朗读回复
+                if (_state.value.voiceMode && _state.value.autoSpeak) {
+                    container.speechPlayer.speak("chat:$assistantId", answer)
+                }
             } catch (t: Throwable) {
                 _state.update {
                     it.copy(

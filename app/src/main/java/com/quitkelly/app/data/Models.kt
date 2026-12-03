@@ -67,3 +67,19 @@ data class ChatMessageEntity(
     @ColumnInfo(defaultValue = "''") val attachmentsJson: String = "",
     @ColumnInfo(defaultValue = "''") val sessionId: String = ""
 )
+
+@Entity(
+    tableName = "memories",
+    indices = [Index(value = ["createdAt"])]
+)
+data class MemoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val kind: String,
+    val sourceName: String,
+    val content: String,
+    val summary: String,
+    val tags: String,
+    val charCount: Int,
+    val createdAt: Long
+)

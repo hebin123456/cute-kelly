@@ -37,7 +37,8 @@ object Prompts {
         date: String,
         digestDate: String?,
         digest: String?,
-        headlines: String
+        headlines: String,
+        memoryContext: String = ""
     ): String {
         return buildString {
             appendLine(persona.trim().ifBlank { BuiltInAgents.DEFAULT_PERSONA })
@@ -53,6 +54,10 @@ object Prompts {
                 appendLine()
                 appendLine("【App 已抓取的财经新闻】")
                 appendLine(headlines)
+            }
+            if (memoryContext.isNotBlank()) {
+                appendLine()
+                appendLine(memoryContext.trim())
             }
             appendLine()
             appendLine("【回答要求】")

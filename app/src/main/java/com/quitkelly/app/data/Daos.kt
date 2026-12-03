@@ -100,3 +100,28 @@ interface ChatDao {
     @Query("DELETE FROM chat_messages WHERE sessionId = :sessionId")
     suspend fun clearSession(sessionId: String)
 }
+
+@Dao
+interface MemoryDao {
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(memory: MemoryEntity): Long
+
+    @Query("SELECT * FROM memories ORDER BY createdAt DESC")
+    fun allFlow(): Flow<List<MemoryEntity>>
+
+    @Query("SELECT * FROM memories ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun recent(limit: Int): List<MemoryEntity>
+
+    @Query("SELECT COUNT(*) FROM memories")
+    suspend fun count(): Int
+
+    @Query("SELECT * FROM memories WHERE id = :id")
+    suspend fun getById(id: Long): MemoryEntity?
+
+    @Query("DELETE FROM memories WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("DELETE FROM memories")
+    suspend fun clearAll()
+}

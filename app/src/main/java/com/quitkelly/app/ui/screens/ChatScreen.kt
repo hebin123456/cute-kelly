@@ -1,9 +1,12 @@
 package com.quitkelly.app.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -116,6 +119,24 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
         if (uri != null) viewModel.addFile(uri)
     }
 
+    val voicePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) viewModel.startVoiceInput()
+    }
+
+    fun requestVoiceInput() {
+        if (!state.voiceMode) return
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.startVoiceInput()
+        } else {
+            voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     val listState = rememberLazyListState()
     var input by rememberSaveable { mutableStateOf("") }
     var showSessions by remember { mutableStateOf(false) }
@@ -159,6 +180,36 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
                             modifier = Modifier.size(18.dp)
                         )
                     }
+                }
+                IconButton(
+                    onClick = viewModel::toggleAutoSpeak,
+                    enabled = !state.isStreaming
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_volume),
+                        contentDescription = if (state.autoSpeak) "自动语音回复：开" else "自动语音回复：关",
+                        tint = if (state.autoSpeak) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = viewModel::toggleVoiceMode,
+                    enabled = !state.isStreaming
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_mic),
+                        contentDescription = if (state.voiceMode) "语音模式：开" else "语音模式：关",
+                        tint = if (state.voiceMode) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
                 IconButton(
                     onClick = { showAgents = true },
@@ -243,6 +294,12 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             }
         }
 
+        state.voiceError?.let { error ->
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                MessageBanner(text = error, onDismiss = viewModel::dismissVoiceError)
+            }
+        }
+
         if (!state.isStreaming) {
             QuickPrompts(onPick = viewModel::send)
             Spacer(Modifier.height(6.dp))
@@ -267,7 +324,12 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             },
             onPickFile = { filePicker.launch(arrayOf("*/*")) },
             onRemoveAttachment = viewModel::removeAttachment,
-            agentName = currentAgent?.name ?: "凯小丽"
+            agentName = currentAgent?.name ?: "凯小丽",
+            voiceMode = state.voiceMode,
+            listening = state.listening,
+            voicePartialText = state.voicePartialText,
+            onVoiceClick = { requestVoiceInput() },
+            onVoiceStop = viewModel::stopVoiceInput
         )
     }
 
@@ -863,7 +925,12 @@ private fun ChatInput(
     onPickImage: () -> Unit,
     onPickFile: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
-    agentName: String
+    agentName: String,
+    voiceMode: Boolean = false,
+    listening: Boolean = false,
+    voicePartialText: String = "",
+    onVoiceClick: () -> Unit = {},
+    onVoiceStop: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -887,48 +954,81 @@ private fun ChatInput(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.Bottom
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box {
+                if (voiceMode) {
+                    // 语音模式：左侧麦克风按钮，点击开始/停止识别
                     IconButton(
-                        onClick = { menuExpanded = true },
-                        enabled = enabled && !importing
+                        onClick = { if (listening) onVoiceStop() else onVoiceClick() },
+                        enabled = enabled,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (listening) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.primary
+                            )
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_attach),
-                            contentDescription = "添加附件",
-                            tint = MaterialTheme.colorScheme.primary
+                            painter = painterResource(R.drawable.ic_mic),
+                            contentDescription = if (listening) "停止录音" else "开始语音输入",
+                            tint = MaterialTheme.colorScheme.onPrimary
                         )
                     }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("发送图片") },
-                            onClick = {
-                                menuExpanded = false
-                                onPickImage()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("发送文件（PDF / txt / csv 等）") },
-                            onClick = {
-                                menuExpanded = false
-                                onPickFile()
-                            }
-                        )
+                } else {
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            enabled = enabled && !importing
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_attach),
+                                contentDescription = "添加附件",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("发送图片") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onPickImage()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("发送文件（PDF / txt / csv 等）") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onPickFile()
+                                }
+                            )
+                        }
                     }
                 }
                 OutlinedTextField(
                     value = value,
                     onValueChange = onChange,
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("问问$agentName，或添加图片/文件…") },
-                    maxLines = 4,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(max = 120.dp),
+                    placeholder = {
+                        Text(
+                            text = when {
+                                listening && voicePartialText.isNotBlank() -> voicePartialText
+                                listening -> "正在聆听…"
+                                voiceMode -> "点麦克风说话，自动发送"
+                                else -> "发消息给$agentName…"
+                            },
+                            maxLines = 1
+                        )
+                    },
+                    maxLines = 1,
                     shape = RoundedCornerShape(22.dp),
-                    enabled = enabled
+                    enabled = enabled && !voiceMode
                 )
                 Spacer(Modifier.width(8.dp))
                 IconButton(
