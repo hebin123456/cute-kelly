@@ -14,7 +14,8 @@ data class SpeechState(
     val speaking: Boolean = false,
     val paused: Boolean = false,
     val activeKey: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val speechRate: Float = 1.0f
 )
 
 class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
@@ -29,6 +30,8 @@ class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
     private var generation = 0
     private var chunks: List<String> = emptyList()
     private var chunkIndex = 0
+    /** 朗读语速，1.0 为正常。TTS 可能尚未初始化，故缓存到字段，onInit 后应用。 */
+    private var speechRate: Float = 1.0f
 
     private val tts: TextToSpeech? = TextToSpeech(context.applicationContext, this)
 
@@ -81,7 +84,9 @@ class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
             }
         })
 
-        _state.value = SpeechState(ready = true)
+        // TTS 引擎初始化完成后应用已保存的语速
+        engine.setSpeechRate(speechRate)
+        _state.value = SpeechState(ready = true, speechRate = speechRate)
         pending?.let { (key, text) ->
             pending = null
             speakInternal(key, text)
@@ -127,6 +132,16 @@ class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
         _state.value = _state.value.copy(error = null)
     }
 
+    /** 设置朗读语速（1.0 正常 / 1.25 / 1.5 / 2.0），即时生效并保留给后续朗读。 */
+    fun setSpeechRate(rate: Float) {
+        val normalized = rate.coerceIn(0.5f, 3.0f)
+        speechRate = normalized
+        if (_state.value.ready) {
+            tts?.setSpeechRate(normalized)
+        }
+        _state.value = _state.value.copy(speechRate = normalized)
+    }
+
     private fun speakInternal(key: String, text: String) {
         if (!_state.value.ready) {
             if (_state.value.error == null) {
@@ -149,11 +164,14 @@ class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
         val currentGeneration = generation
         chunks = newChunks
         chunkIndex = 0
+        // 每段朗读前重新应用语速，避免引擎被外部重置后语速丢失
+        tts?.setSpeechRate(speechRate)
         _state.value = SpeechState(
             ready = true,
             speaking = true,
             paused = false,
-            activeKey = key
+            activeKey = key,
+            speechRate = speechRate
         )
         speakCurrentChunk(currentGeneration)
     }
@@ -194,7 +212,8 @@ class SpeechPlayer(context: Context) : TextToSpeech.OnInitListener {
             speaking = false,
             paused = false,
             activeKey = null,
-            error = error
+            error = error,
+            speechRate = speechRate
         )
         if (notifyCompletion && error == null) {
             onFinished?.invoke()

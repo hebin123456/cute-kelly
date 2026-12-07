@@ -89,6 +89,12 @@ fun SettingsScreen() {
                     )
                 }
                 item {
+                    SpeechRateSection(
+                        current = state.settings.speechRate,
+                        onSelect = viewModel::setSpeechRate
+                    )
+                }
+                item {
                     ApiSection(
                         state = state,
                         keyInput = keyInput,
@@ -188,6 +194,44 @@ private fun ThemeSection(
             Spacer(Modifier.height(4.dp))
             Text(
                 text = "切换后立即生效，选择会保存在本机。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpeechRateSection(
+    current: Float,
+    onSelect: (Float) -> Unit
+) {
+    val options = listOf(
+        1.0f to "正常",
+        1.25f to "1.25 倍",
+        1.5f to "1.5 倍",
+        2.0f to "2.0 倍"
+    )
+    SettingsCard(title = "朗读语速") {
+        Column {
+            options.forEach { (rate, label) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = (kotlin.math.abs(current - rate) < 0.01f),
+                        onClick = { onSelect(rate) }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(label, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "设置后立即生效，影响智能体回复的语音朗读。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

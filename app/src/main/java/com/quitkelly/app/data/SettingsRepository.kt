@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -33,7 +34,9 @@ data class AppSettings(
     val customRssUrls: List<String> = emptyList(),
     val notificationsEnabled: Boolean = true,
     val currentAgentId: String = BuiltInAgents.DEFAULT_ID,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    /** 语音朗读语速，1.0 为正常，支持 1.25 / 1.5 / 2.0。 */
+    val speechRate: Float = 1.0f
 )
 
 private val Context.kellyDataStore by preferencesDataStore(name = "kelly_settings")
@@ -45,6 +48,7 @@ private val KEY_RSS = stringPreferencesKey("custom_rss")
 private val KEY_NOTIFY = booleanPreferencesKey("notifications_enabled")
 private val KEY_CURRENT_AGENT = stringPreferencesKey("current_agent_id")
 private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+private val KEY_SPEECH_RATE = floatPreferencesKey("speech_rate")
 private val KEY_SOURCES_MIGRATED = booleanPreferencesKey("sources_migrated_v4")
 
 private val DEFAULT_SOURCES = NewsSourceCatalog.defaultIds.joinToString(",")
@@ -70,7 +74,8 @@ class SettingsRepository(context: Context) {
                 customRssUrls = parseRssUrls(prefs[KEY_RSS] ?: ""),
                 notificationsEnabled = prefs[KEY_NOTIFY] ?: true,
                 currentAgentId = prefs[KEY_CURRENT_AGENT] ?: BuiltInAgents.DEFAULT_ID,
-                themeMode = ThemeMode.from(prefs[KEY_THEME_MODE])
+                themeMode = ThemeMode.from(prefs[KEY_THEME_MODE]),
+                speechRate = (prefs[KEY_SPEECH_RATE] ?: 1.0f).coerceIn(0.5f, 3.0f)
             )
         }
 
@@ -118,6 +123,10 @@ class SettingsRepository(context: Context) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         dataStore.edit { it[KEY_THEME_MODE] = mode.value }
+    }
+
+    suspend fun setSpeechRate(rate: Float) {
+        dataStore.edit { it[KEY_SPEECH_RATE] = rate.coerceIn(0.5f, 3.0f) }
     }
 
     private fun parseRssUrls(raw: String): List<String> {

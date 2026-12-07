@@ -23,6 +23,8 @@ class KellyApp : Application() {
         appScope.launch {
             container.settings.migrateSourceDefaults()
             val settings = container.settings.snapshot()
+            // TTS 初始化可能晚于此处，SpeechPlayer 会缓存语速并在引擎就绪后应用
+            container.speechPlayer.setSpeechRate(settings.speechRate)
             WorkScheduler.schedule(this@KellyApp, settings)
         }
     }

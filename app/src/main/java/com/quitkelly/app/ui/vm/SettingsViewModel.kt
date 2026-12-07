@@ -129,6 +129,14 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun setSpeechRate(rate: Float) {
+        // 立即应用到朗读引擎，无需重启 App
+        container.speechPlayer.setSpeechRate(rate)
+        viewModelScope.launch {
+            container.settings.setSpeechRate(rate)
+        }
+    }
+
     fun updateRssText(text: String) {
         _state.update { it.copy(rssText = text) }
     }
