@@ -173,6 +173,13 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
         if (granted) viewModel.startVoiceInput()
     }
 
+    // 输入框直接语音输入（听写）：权限通过后把识别文字回填到输入框
+    val dictationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) viewModel.startDictation()
+    }
+
     val callPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -191,9 +198,31 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
         }
     }
 
+    fun requestDictation() {
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.startDictation()
+        } else {
+            dictationPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     val listState = rememberLazyListState()
     val imeVisible = WindowInsets.isImeVisible
     var input by rememberSaveable { mutableStateOf("") }
+
+    // 语音听写结果：把识别到的文字追加到输入框（已有文字则接在后面），随后消费掉事件
+    val dictationResult by viewModel.dictationResult.collectAsStateWithLifecycle()
+    LaunchedEffect(dictationResult) {
+        dictationResult?.let { spoken ->
+            if (spoken.isNotBlank()) {
+                input = if (input.isBlank()) spoken else "$input$spoken"
+            }
+            viewModel.consumeDictation()
+        }
+    }
     var showSessions by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ChatSessionEntity?>(null) }
     var renameInput by remember { mutableStateOf("") }
@@ -467,7 +496,10 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             listening = state.listening,
             voicePartialText = state.voicePartialText,
             onVoiceClick = { requestVoiceInput() },
-            onVoiceStop = viewModel::stopVoiceInput
+            onVoiceStop = viewModel::stopVoiceInput,
+            dictating = state.listening && !state.voiceMode && !state.callActive,
+            onDictationClick = { requestDictation() },
+            onDictationStop = viewModel::stopVoiceInput
         )
     }
 
@@ -1080,6 +1112,50 @@ private fun PendingAttachmentsRow(
     }
 }
 
+/** 语音听写进行中的提示条：显示实时识别文字，并提供“完成”按钮结束听写。 */
+@Composable
+private fun DictationStrip(partialText: String, onStop: () -> Unit) {
+    val infiniteTransition = rememberInfiniteTransition(label = "dictatingPulse")
+    val alpha by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dictatingPulse"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_mic),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error.copy(alpha = alpha),
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = if (partialText.isNotBlank()) partialText else "正在聆听，请说话…",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(8.dp))
+        TextButton(
+            onClick = onStop,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+        ) {
+            Text("完成", style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
 @Composable
 private fun ChatInput(
     value: String,
@@ -1098,7 +1174,10 @@ private fun ChatInput(
     listening: Boolean = false,
     voicePartialText: String = "",
     onVoiceClick: () -> Unit = {},
-    onVoiceStop: () -> Unit = {}
+    onVoiceStop: () -> Unit = {},
+    dictating: Boolean = false,
+    onDictationClick: () -> Unit = {},
+    onDictationStop: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -1115,6 +1194,12 @@ private fun ChatInput(
                     attachments = pending,
                     importing = importing,
                     onRemove = onRemoveAttachment
+                )
+            }
+            if (dictating) {
+                DictationStrip(
+                    partialText = voicePartialText,
+                    onStop = onDictationStop
                 )
             }
             Row(
@@ -1202,7 +1287,23 @@ private fun ChatInput(
                     singleLine = true,
                     shape = RoundedCornerShape(24.dp),
                     textStyle = MaterialTheme.typography.bodyMedium,
-                    enabled = enabled && !voiceMode
+                    enabled = enabled && !voiceMode,
+                    trailingIcon = {
+                        if (!voiceMode) {
+                            IconButton(
+                                onClick = { if (dictating) onDictationStop() else onDictationClick() },
+                                enabled = enabled && !importing
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_mic),
+                                    contentDescription = if (dictating) "停止语音输入" else "语音输入（说话转文字）",
+                                    tint = if (dictating) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
                 )
                 Spacer(Modifier.width(8.dp))
                 IconButton(

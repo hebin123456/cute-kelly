@@ -82,6 +82,10 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
+    /** 语音听写（输入框直接语音输入）的最终结果，一次性事件；UI 收到后回填输入框。 */
+    private val _dictationResult = MutableStateFlow<String?>(null)
+    val dictationResult: StateFlow<String?> = _dictationResult.asStateFlow()
+
     private val currentSessionId = MutableStateFlow<String?>(null)
 
     /** 本次通话的对话记录（用户与智能体轮次），挂断时用于生成小结。 */
@@ -403,6 +407,22 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
         if (_state.value.isStreaming) return
         container.speechInput.clearError()
         container.speechInput.start { text -> send(text) }
+    }
+
+    /**
+     * 输入框直接语音输入（听写）：识别结果只回填输入框，不自动发送，方便用户先确认/再编辑。
+     * 权限由 UI 层申请后调用。
+     */
+    fun startDictation() {
+        if (_state.value.isStreaming || _state.value.callActive) return
+        container.speechInput.clearError()
+        _dictationResult.value = null
+        container.speechInput.start { text -> _dictationResult.value = text }
+    }
+
+    /** UI 消费掉听写结果，避免重复回填。 */
+    fun consumeDictation() {
+        _dictationResult.value = null
     }
 
     fun stopVoiceInput() {
