@@ -438,7 +438,7 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
         }
 
         if (!state.isStreaming && !imeVisible) {
-            QuickPrompts(onPick = viewModel::send)
+            QuickPrompts(prompts = state.quickPrompts, onPick = viewModel::send)
             Spacer(Modifier.height(6.dp))
         }
 
@@ -979,13 +979,8 @@ private fun StreamingRow(text: String, agentName: String) {
 }
 
 @Composable
-private fun QuickPrompts(onPick: (String) -> Unit) {
-    val prompts = listOf(
-        "用三句话总结今天最重要的财经信息",
-        "今天有哪些利好和利空？",
-        "对 A 股影响最大的三件事是什么？",
-        "帮我梳理今天的投资主线"
-    )
+private fun QuickPrompts(prompts: List<String>, onPick: (String) -> Unit) {
+    if (prompts.isEmpty()) return
     Column {
         Text(
             text = "推荐提问",

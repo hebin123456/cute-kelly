@@ -30,6 +30,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/** 尚未与智能体对话时展示的默认推荐提问。 */
+val DEFAULT_QUICK_PROMPTS = listOf(
+    "用三句话总结今天最重要的财经信息",
+    "今天有哪些利好和利空？",
+    "对 A 股影响最大的三件事是什么？",
+    "帮我梳理今天的投资主线"
+)
+
 data class ChatUiState(
     val messages: List<ChatMessageEntity> = emptyList(),
     val sessions: List<ChatSessionEntity> = emptyList(),
@@ -58,7 +66,9 @@ data class ChatUiState(
     /** 本次通话的对话轮次（role to text），用于通话界面滚动展示。 */
     val callDialogue: List<Pair<String, String>> = emptyList(),
     /** 朗读中是否允许说话打断（barge-in）。 */
-    val bargeInArmed: Boolean = false
+    val bargeInArmed: Boolean = false,
+    /** 根据对话动态生成的推荐提问；首屏或新会话时用默认值。 */
+    val quickPrompts: List<String> = DEFAULT_QUICK_PROMPTS
 )
 
 /** 通话阶段：拨号 → 接通中 → 通话中。 */
@@ -410,7 +420,8 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                     currentSessionId = id,
                     messages = emptyList(),
                     pendingAttachments = emptyList(),
-                    error = null
+                    error = null,
+                    quickPrompts = DEFAULT_QUICK_PROMPTS
                 )
             }
         }
@@ -427,7 +438,8 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 currentAgentId = agentId,
                 messages = emptyList(),
                 pendingAttachments = emptyList(),
-                error = null
+                error = null,
+                quickPrompts = DEFAULT_QUICK_PROMPTS
             )
         }
     }
@@ -711,11 +723,15 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 val builder = StringBuilder()
                 container.deepSeekClient.stream(apiKey, settings.model, messages).collect { delta ->
                     builder.append(delta)
-                    _state.update { it.copy(streamingText = builder.toString()) }
+                    _state.update { it.copy(streamingText = visibleStreamText(builder.toString())) }
                 }
 
-                val answer = builder.toString().trim()
+                val (answer, suggestions) = parseAnswer(builder.toString())
                 if (answer.isBlank()) throw IllegalStateException("模型没有返回内容")
+                // 根据本次回答动态更新推荐提问；模型没给推荐时保留原样
+                if (!suggestions.isNullOrEmpty()) {
+                    _state.update { it.copy(quickPrompts = suggestions) }
+                }
                 if (_state.value.callActive) {
                     callTranscript.add("assistant" to answer)
                     _state.update { it.copy(callDialogue = callTranscript.toList()) }
@@ -774,7 +790,13 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                     session.copy(title = DEFAULT_TITLE, updatedAt = System.currentTimeMillis())
                 )
             }
-            _state.update { it.copy(error = null, pendingAttachments = emptyList()) }
+            _state.update {
+                it.copy(
+                    error = null,
+                    pendingAttachments = emptyList(),
+                    quickPrompts = DEFAULT_QUICK_PROMPTS
+                )
+            }
         }
     }
 
@@ -793,7 +815,8 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 currentSessionId = id,
                 messages = emptyList(),
                 pendingAttachments = emptyList(),
-                error = null
+                error = null,
+                quickPrompts = DEFAULT_QUICK_PROMPTS
             )
         }
     }
@@ -837,6 +860,33 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
 
     companion object {
         private const val DEFAULT_TITLE = "新对话"
+        private val RECOMMEND_REGEX = Regex(
+            """<推荐[^>]*>\s*([\s\S]*?)\s*</推荐[^>]*>""",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * 从模型回复中剥离 <推荐提问> 块。
+         * @return Pair(正文, 解析出的推荐问题列表)；没有标记块时问题列表为 null。
+         */
+        fun parseAnswer(raw: String): Pair<String, List<String>?> {
+            val match = RECOMMEND_REGEX.find(raw) ?: return raw.trim() to null
+            val body = raw.replaceRange(match.range, "").trim()
+            val prompts = match.groupValues[1]
+                .lines()
+                .map { it.trim() }
+                .map { line -> line.replace(Regex("""^\s*(?:\d+[.、)]|[-•*])\s*"""), "").trim() }
+                .filter { it.length in 2..60 }
+                .distinct()
+                .take(4)
+            return body to prompts.ifEmpty { null }
+        }
+
+        /** 流式输出时隐藏尚未闭合的推荐标记，避免标记块裸露在屏幕上。 */
+        fun visibleStreamText(raw: String): String {
+            val idx = raw.indexOf("<推荐")
+            return (if (idx >= 0) raw.substring(0, idx) else raw).trim()
+        }
 
         fun factory(container: AppContainer): ViewModelProvider.Factory = viewModelFactory {
             initializer { ChatViewModel(container) }
