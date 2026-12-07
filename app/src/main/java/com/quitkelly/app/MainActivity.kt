@@ -8,7 +8,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.quitkelly.app.data.AppSettings
+import com.quitkelly.app.data.ThemeMode
 import com.quitkelly.app.ui.MainScreen
 import com.quitkelly.app.ui.theme.KellyTheme
 
@@ -21,7 +28,24 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            KellyTheme {
+            val app = application as KellyApp
+            val settings by app.container.settings.flow.collectAsStateWithLifecycle(
+                initialValue = AppSettings()
+            )
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = when (settings.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            // 状态栏/导航栏图标颜色跟随实际主题，避免亮色模式下白字看不清
+            LaunchedEffect(darkTheme) {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
+            }
+            KellyTheme(themeMode = settings.themeMode) {
                 MainScreen()
             }
         }

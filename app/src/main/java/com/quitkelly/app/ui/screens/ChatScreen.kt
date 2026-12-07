@@ -1137,9 +1137,7 @@ private fun ChatInput(
                 OutlinedTextField(
                     value = value,
                     onValueChange = onChange,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp, max = 48.dp),
+                    modifier = Modifier.weight(1f),
                     placeholder = {
                         Text(
                             text = when {
@@ -1154,7 +1152,8 @@ private fun ChatInput(
                     },
                     maxLines = 1,
                     singleLine = true,
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium,
                     enabled = enabled && !voiceMode
                 )
                 Spacer(Modifier.width(8.dp))

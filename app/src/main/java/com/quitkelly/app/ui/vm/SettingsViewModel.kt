@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.quitkelly.app.AppContainer
 import com.quitkelly.app.ai.AiMessage
 import com.quitkelly.app.data.AppSettings
+import com.quitkelly.app.data.ThemeMode
 import com.quitkelly.app.work.WorkScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -119,6 +120,12 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     fun setNotifications(enabled: Boolean) {
         viewModelScope.launch {
             container.settings.setNotifications(enabled)
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            container.settings.setThemeMode(mode)
         }
     }
 

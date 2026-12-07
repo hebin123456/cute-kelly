@@ -14,6 +14,17 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
+/** 主题模式：system=跟随系统，light=亮色，dark=暗色。 */
+enum class ThemeMode(val value: String) {
+    SYSTEM("system"),
+    LIGHT("light"),
+    DARK("dark");
+
+    companion object {
+        fun from(value: String?): ThemeMode = entries.find { it.value == value } ?: SYSTEM
+    }
+}
+
 data class AppSettings(
     val model: String = "deepseek-flash",
     val dailyHour: Int = 8,
@@ -21,7 +32,8 @@ data class AppSettings(
     val enabledSources: Set<String> = NewsSourceCatalog.defaultIds,
     val customRssUrls: List<String> = emptyList(),
     val notificationsEnabled: Boolean = true,
-    val currentAgentId: String = BuiltInAgents.DEFAULT_ID
+    val currentAgentId: String = BuiltInAgents.DEFAULT_ID,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM
 )
 
 private val Context.kellyDataStore by preferencesDataStore(name = "kelly_settings")
@@ -32,6 +44,7 @@ private val KEY_SOURCES = stringPreferencesKey("enabled_sources")
 private val KEY_RSS = stringPreferencesKey("custom_rss")
 private val KEY_NOTIFY = booleanPreferencesKey("notifications_enabled")
 private val KEY_CURRENT_AGENT = stringPreferencesKey("current_agent_id")
+private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
 private val KEY_SOURCES_MIGRATED = booleanPreferencesKey("sources_migrated_v4")
 
 private val DEFAULT_SOURCES = NewsSourceCatalog.defaultIds.joinToString(",")
@@ -56,7 +69,8 @@ class SettingsRepository(context: Context) {
                     .toSet(),
                 customRssUrls = parseRssUrls(prefs[KEY_RSS] ?: ""),
                 notificationsEnabled = prefs[KEY_NOTIFY] ?: true,
-                currentAgentId = prefs[KEY_CURRENT_AGENT] ?: BuiltInAgents.DEFAULT_ID
+                currentAgentId = prefs[KEY_CURRENT_AGENT] ?: BuiltInAgents.DEFAULT_ID,
+                themeMode = ThemeMode.from(prefs[KEY_THEME_MODE])
             )
         }
 
@@ -100,6 +114,10 @@ class SettingsRepository(context: Context) {
 
     suspend fun setCurrentAgentId(agentId: String) {
         dataStore.edit { it[KEY_CURRENT_AGENT] = agentId }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        dataStore.edit { it[KEY_THEME_MODE] = mode.value }
     }
 
     private fun parseRssUrls(raw: String): List<String> {

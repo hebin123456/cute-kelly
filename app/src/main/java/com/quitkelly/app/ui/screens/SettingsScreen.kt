@@ -24,6 +24,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -46,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.quitkelly.app.BuildConfig
 import com.quitkelly.app.KellyApp
+import com.quitkelly.app.data.ThemeMode
 import com.quitkelly.app.data.news.NewsSourceCatalog
 import com.quitkelly.app.ui.components.KellyTopBar
 import com.quitkelly.app.ui.vm.SettingsUiState
@@ -80,6 +82,12 @@ fun SettingsScreen() {
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                item {
+                    ThemeSection(
+                        current = state.settings.themeMode,
+                        onSelect = viewModel::setThemeMode
+                    )
+                }
                 item {
                     ApiSection(
                         state = state,
@@ -147,6 +155,43 @@ fun SettingsScreen() {
                 .align(Alignment.BottomCenter)
                 .padding(16.dp)
         )
+    }
+}
+
+@Composable
+private fun ThemeSection(
+    current: ThemeMode,
+    onSelect: (ThemeMode) -> Unit
+) {
+    SettingsCard(title = "外观") {
+        Column {
+            ThemeMode.entries.forEach { mode ->
+                val label = when (mode) {
+                    ThemeMode.SYSTEM -> "跟随系统"
+                    ThemeMode.LIGHT -> "亮色模式"
+                    ThemeMode.DARK -> "暗色模式"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = current == mode,
+                        onClick = { onSelect(mode) }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(label, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "切换后立即生效，选择会保存在本机。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
