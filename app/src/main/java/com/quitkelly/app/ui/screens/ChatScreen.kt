@@ -2,6 +2,7 @@ package com.quitkelly.app.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +13,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -107,6 +109,7 @@ import com.quitkelly.app.ui.components.MessageBanner
 import com.quitkelly.app.ui.vm.CallPhase
 import com.quitkelly.app.ui.vm.ChatViewModel
 import com.quitkelly.app.util.formatTime
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -128,6 +131,40 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.addFile(uri)
+    }
+
+    // 拍照：把相机拍到的临时图片交给现有的图片导入流程
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = cameraUri
+        if (success && uri != null) {
+            viewModel.addImages(listOf(uri))
+        }
+        cameraUri = null
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val uri = createCameraImageUri(context)
+            cameraUri = uri
+            takePictureLauncher.launch(uri)
+        }
+    }
+
+    fun launchCamera() {
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            return
+        }
+        val uri = createCameraImageUri(context)
+        cameraUri = uri
+        takePictureLauncher.launch(uri)
     }
 
     val voicePermissionLauncher = rememberLauncherForActivityResult(
@@ -422,6 +459,7 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 )
             },
+            onTakePhoto = { launchCamera() },
             onPickFile = { filePicker.launch(arrayOf("*/*")) },
             onRemoveAttachment = viewModel::removeAttachment,
             agentName = currentAgent?.name ?: "凯小丽",
@@ -571,6 +609,13 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
             }
         )
     }
+}
+
+/** 在 cacheDir/camera 下创建空文件，返回可供相机写入的 content Uri。 */
+private fun createCameraImageUri(context: android.content.Context): Uri {
+    val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+    val file = File(dir, "photo_${System.currentTimeMillis()}.jpg")
+    return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
 }
 
 @Composable
@@ -1050,6 +1095,7 @@ private fun ChatInput(
     onChange: (String) -> Unit,
     onSend: () -> Unit,
     onPickImage: () -> Unit,
+    onTakePhoto: () -> Unit,
     onPickFile: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     agentName: String,
@@ -1118,7 +1164,14 @@ private fun ChatInput(
                             onDismissRequest = { menuExpanded = false }
                         ) {
                             DropdownMenuItem(
-                                text = { Text("发送图片") },
+                                text = { Text("拍照") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onTakePhoto()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("从相册选择") },
                                 onClick = {
                                     menuExpanded = false
                                     onPickImage()
