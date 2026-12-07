@@ -13,7 +13,9 @@ import kotlinx.coroutines.flow.asStateFlow
 data class VoiceInputState(
     val listening: Boolean = false,
     val partialText: String = "",
-    val error: String? = null
+    val error: String? = null,
+    /** 网络/服务/权限等错误：重试无意义，通话侧应停止自动重听。 */
+    val errorFatal: Boolean = false
 )
 
 /**
@@ -36,6 +38,8 @@ class SpeechInput(context: Context) {
     fun start(onResult: (String) -> Unit) {
         this.onResult = onResult
         _state.value = VoiceInputState(listening = true)
+        // 每次启动都解绑旧 listener 再重设，避免系统识别服务在多次 start 后回调错乱
+        recognizer?.setRecognitionListener(null)
 
         val recognizer = recognizer ?: SpeechRecognizer.createSpeechRecognizer(appContext).also {
             recognizer = it
@@ -56,15 +60,20 @@ class SpeechInput(context: Context) {
             }
 
             override fun onError(error: Int) {
-                val message = when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH -> "没有听清，请再说一次"
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没有检测到语音"
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "需要麦克风权限才能语音输入"
+                // 可重试错误（没听清/超时）fatal=false；服务不可用类 fatal=true，避免通话里无限重听
+                val (message, fatal) = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH -> "没有听清，请再说一次" to false
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没有检测到语音" to false
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                        "需要麦克风权限才能语音输入" to true
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                        "语音识别需要联网，请检查网络"
-                    else -> "语音识别失败（代码 $error）"
+                        "语音识别服务不可用，请检查网络或系统语音设置" to true
+                    SpeechRecognizer.ERROR_SERVER -> "语音识别服务暂时不可用" to true
+                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
+                        "系统不支持中文离线识别，请在系统设置中下载中文语音包" to true
+                    else -> "语音识别失败（代码 $error）" to false
                 }
-                _state.value = VoiceInputState(error = message)
+                _state.value = VoiceInputState(error = message, errorFatal = fatal)
             }
 
             override fun onResults(results: Bundle?) {
@@ -96,6 +105,8 @@ class SpeechInput(context: Context) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话…")
+            // 国内设备大多无 GMS，在线识别会直接报 ERROR_NETWORK；优先用本地离线引擎
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         }
         try {
             recognizer.startListening(intent)

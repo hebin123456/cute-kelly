@@ -55,6 +55,8 @@ data class ChatUiState(
     val listening: Boolean = false,
     val voicePartialText: String = "",
     val voiceError: String? = null,
+    /** 语音识别致命错误（网络/服务/权限），为真时停止通话自动重听，避免反复闪错。 */
+    val voiceErrorFatal: Boolean = false,
     val callActive: Boolean = false,
     val callStatus: String = "",
     val callPhase: CallPhase = CallPhase.IDLE,
@@ -137,7 +139,8 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                     it.copy(
                         listening = voice.listening,
                         voicePartialText = voice.partialText,
-                        voiceError = voice.error
+                        voiceError = voice.error,
+                        voiceErrorFatal = voice.errorFatal
                     )
                 }
                 val s = _state.value
@@ -157,10 +160,11 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                     }
                     // 识别会话继续，用户说完会通过 onResult 自动发送；这里不再重启识别
                 }
-                // 通话中识别失败（没听清/超时）时，稍后自动重新聆听，保持通话连续
+                // 通话中识别失败（没听清/超时）时，稍后自动重新聆听，保持通话连续；
+                // 网络/服务等致命错误不再重试，避免错误提示无限闪现
                 if (_state.value.callActive && _state.value.callPhase == CallPhase.IN_CALL &&
                     !_state.value.callMuted && !_state.value.bargeInArmed &&
-                    voice.error != null && !voice.listening) {
+                    voice.error != null && !voice.errorFatal && !voice.listening) {
                     scheduleRelisten(delayMs = 900)
                 }
             }
@@ -169,7 +173,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
         container.speechPlayer.onFinished = {
             val s = _state.value
             if (s.callActive && s.callPhase == CallPhase.IN_CALL &&
-                !s.callMuted && !s.isStreaming) {
+                !s.callMuted && !s.isStreaming && !s.voiceErrorFatal) {
                 if (s.bargeInArmed) {
                     // 朗读时已开启识别（barge-in）：正常读完说明用户没插话，
                     // 清掉标记；若识别仍在监听则复用，否则重新聆听。
@@ -200,7 +204,9 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
             if (s.callActive && !s.callMuted && s.callPhase == CallPhase.IN_CALL &&
                 !s.isStreaming && !s.listening) {
                 container.speechInput.clearError()
-                _state.update { it.copy(callStatus = "正在聆听…", voiceError = null) }
+                _state.update {
+                    it.copy(callStatus = "正在聆听…", voiceError = null, voiceErrorFatal = false)
+                }
                 container.speechInput.start { text -> send(text) }
             }
         }
@@ -289,6 +295,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 listening = false,
                 voicePartialText = "",
                 voiceError = null,
+                voiceErrorFatal = false,
                 callStatus = "",
                 callMuted = false,
                 callSpeakerOn = false,
