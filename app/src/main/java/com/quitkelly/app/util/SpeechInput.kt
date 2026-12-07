@@ -30,12 +30,25 @@ class SpeechInput(context: Context) {
 
     private var recognizer: SpeechRecognizer? = null
     private var onResult: ((String) -> Unit)? = null
+    /** 本地监听标志，比 state/listening 更及时，用于防止重复 start 触发 ERROR_CLIENT(5)。 */
+    private var running = false
+    /** 会话代号：每次 start 递增，回调里只接受当前代号，忽略被停止的旧会话迟到的回调。 */
+    private var generation = 0
 
     val available: Boolean
         get() = runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }
             .getOrDefault(false)
 
     fun start(onResult: (String) -> Unit) {
+        // 防重入：通话中 barge-in、朗读完成回调、错误重听可能在极短时间内都调用 start。
+        // 若上一次识别仍在进行，先安全停止并作废旧会话回调，避免系统返回 ERROR_CLIENT(5)
+        // 以及旧会话迟到的 onError/onResults 污染新会话状态。
+        if (running) {
+            generation++
+            runCatching { recognizer?.stopListening() }
+            running = false
+        }
+        val myGen = ++generation
         this.onResult = onResult
         _state.value = VoiceInputState(listening = true)
         // 每次启动都解绑旧 listener 再重设，避免系统识别服务在多次 start 后回调错乱
@@ -45,7 +58,11 @@ class SpeechInput(context: Context) {
             recognizer = it
         }
         recognizer.setRecognitionListener(object : RecognitionListener {
+            // 旧会话（已 start 了新一次）的迟到回调一律忽略，防止状态串台
+            private fun stale() = myGen != generation
+
             override fun onReadyForSpeech(params: Bundle?) {
+                if (stale()) return
                 _state.value = VoiceInputState(listening = true)
             }
 
@@ -56,14 +73,20 @@ class SpeechInput(context: Context) {
             override fun onBufferReceived(buffer: ByteArray?) = Unit
 
             override fun onEndOfSpeech() {
+                if (stale()) return
                 _state.value = _state.value.copy(listening = false)
             }
 
             override fun onError(error: Int) {
-                // 可重试错误（没听清/超时）fatal=false；服务不可用类 fatal=true，避免通话里无限重听
+                if (stale()) return
+                running = false
+                // 可重试错误（没听清/超时/客户端冲突）fatal=false；服务不可用类 fatal=true，避免通话里无限重听
                 val (message, fatal) = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH -> "没有听清，请再说一次" to false
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没有检测到语音" to false
+                    // ERROR_CLIENT(5)：识别被重复启动/停止，多为瞬时冲突，自动重听即可
+                    SpeechRecognizer.ERROR_CLIENT -> "语音识别重启中，请稍候…" to false
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "语音识别繁忙，正在重试…" to false
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                         "需要麦克风权限才能语音输入" to true
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
@@ -77,6 +100,8 @@ class SpeechInput(context: Context) {
             }
 
             override fun onResults(results: Bundle?) {
+                if (stale()) return
+                running = false
                 val text = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
@@ -87,6 +112,7 @@ class SpeechInput(context: Context) {
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (stale()) return
                 val text = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
@@ -110,12 +136,16 @@ class SpeechInput(context: Context) {
         }
         try {
             recognizer.startListening(intent)
+            running = true
         } catch (t: Throwable) {
+            running = false
             _state.value = VoiceInputState(error = "无法启动语音识别：${t.message ?: "未知错误"}")
         }
     }
 
     fun stop() {
+        generation++
+        running = false
         recognizer?.stopListening()
         _state.value = _state.value.copy(listening = false)
     }
@@ -125,6 +155,8 @@ class SpeechInput(context: Context) {
     }
 
     fun destroy() {
+        generation++
+        running = false
         recognizer?.destroy()
         recognizer = null
         onResult = null

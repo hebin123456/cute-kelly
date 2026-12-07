@@ -2,7 +2,10 @@ package com.quitkelly.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -44,9 +47,13 @@ private val destinations = listOf(
     Destination(ROUTE_SETTINGS, "设置", Icons.Filled.Settings)
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MainScreen() {
     var currentRoute by rememberSaveable { mutableStateOf(ROUTE_DAILY) }
+    // 输入法弹起时隐藏底部导航栏：否则导航栏高度 + 聊天页 imePadding 叠加，
+    // 会在输入框与键盘之间留出一大块空白。
+    val imeVisible = WindowInsets.isImeVisible
 
     BackHandler(enabled = currentRoute != ROUTE_DAILY) {
         currentRoute = ROUTE_DAILY
@@ -54,19 +61,21 @@ fun MainScreen() {
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                destinations.forEach { destination ->
-                    NavigationBarItem(
-                        selected = currentRoute == destination.route,
-                        onClick = { currentRoute = destination.route },
-                        icon = {
-                            Icon(
-                                imageVector = destination.icon,
-                                contentDescription = destination.label
-                            )
-                        },
-                        label = { Text(destination.label) }
-                    )
+            if (!imeVisible) {
+                NavigationBar {
+                    destinations.forEach { destination ->
+                        NavigationBarItem(
+                            selected = currentRoute == destination.route,
+                            onClick = { currentRoute = destination.route },
+                            icon = {
+                                Icon(
+                                    imageVector = destination.icon,
+                                    contentDescription = destination.label
+                                )
+                            },
+                            label = { Text(destination.label) }
+                        )
+                    }
                 }
             }
         }
