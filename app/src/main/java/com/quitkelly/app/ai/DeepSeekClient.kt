@@ -2,9 +2,12 @@ package com.quitkelly.app.ai
 
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.add
@@ -94,12 +97,17 @@ class DeepSeekClient(baseClient: OkHttpClient) {
             apiKey = apiKey,
             payload = buildPayload(model, messages, stream = true, temperature = temperature, maxTokens = null)
         )
-        client.newCall(request).execute().use { response ->
+        val call = client.newCall(request)
+        // 协程被取消（停止生成 / 插话）时立即中断底层网络请求，避免继续读取令牌。
+        currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
+        call.execute().use { response ->
             if (!response.isSuccessful) {
                 throw ApiException(friendlyError(response.code, response.body?.string().orEmpty()))
             }
             val source = response.body?.source() ?: throw ApiException("响应为空")
             while (true) {
+                // 每次读取前检查取消状态，阻断式 readUtf8Line 由 call.cancel() 唤醒
+                currentCoroutineContext().ensureActive()
                 val line = source.readUtf8Line() ?: break
                 if (!line.startsWith("data:")) continue
                 val data = line.removePrefix("data:").trim()

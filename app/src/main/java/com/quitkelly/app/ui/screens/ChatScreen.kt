@@ -430,6 +430,24 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
                 MessageBanner(text = error, onDismiss = viewModel::dismissVoiceError)
             }
         }
+        if (state.generationStopped) {
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                MessageBanner(
+                    text = "已停止生成，回复保留到当前位置。",
+                    isError = false,
+                    onDismiss = viewModel::dismissGenerationStopped
+                )
+            }
+        }
+        if (state.queuedMessages.isNotEmpty()) {
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
+                MessageBanner(
+                    text = "有 ${state.queuedMessages.size} 条消息排队中，将在当前回复完成后依次发送。",
+                    isError = false,
+                    onDismiss = viewModel::clearQueue
+                )
+            }
+        }
 
         LazyColumn(
             state = listState,
@@ -453,6 +471,8 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
                         speechState.activeKey == "chat:${message.id}",
                     isPaused = speechState.paused &&
                         speechState.activeKey == "chat:${message.id}",
+                    canRecall = message.role == "user" && message.id == state.undoableUserMessageId,
+                    onRecall = { viewModel.recallMessage() },
                     onStart = {
                         app.container.speechPlayer.toggle("chat:${message.id}", message.content)
                     },
@@ -462,7 +482,13 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
                 )
             }
             if (state.isStreaming) {
-                item { StreamingRow(state.streamingText, currentAgent?.name ?: "凯小丽") }
+                item {
+                    StreamingRow(
+                        text = state.streamingText,
+                        agentName = currentAgent?.name ?: "凯小丽",
+                        onStop = { viewModel.stopGeneration() }
+                    )
+                }
             }
         }
 
@@ -473,7 +499,21 @@ fun ChatScreen(onOpenSettings: () -> Unit) {
 
         ChatInput(
             value = input,
-            enabled = !state.isStreaming,
+            enabled = true,
+            isStreaming = state.isStreaming,
+            queuedCount = state.queuedMessages.size,
+            onStop = { viewModel.stopGeneration() },
+            onQueue = {
+                val text = input
+                input = ""
+                viewModel.queueMessage(text)
+            },
+            onInterrupt = {
+                val text = input
+                input = ""
+                viewModel.interruptWith(text)
+            },
+            onClearQueue = { viewModel.clearQueue() },
             pending = state.pendingAttachments,
             importing = state.importingAttachment,
             canSend = input.isNotBlank() || state.pendingAttachments.isNotEmpty(),
@@ -790,6 +830,8 @@ private fun MessageRow(
     attachments: List<ChatAttachment>,
     isSpeaking: Boolean,
     isPaused: Boolean,
+    canRecall: Boolean = false,
+    onRecall: () -> Unit = {},
     onStart: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
@@ -843,6 +885,31 @@ private fun MessageRow(
                                 if (index > 0) Spacer(Modifier.height(6.dp))
                                 AttachmentItem(attachment = attachment, isUser = isUser)
                             }
+                        }
+                    }
+                }
+                if (canRecall) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 8.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = onRecall,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "撤回",
+                                style = MaterialTheme.typography.labelSmall
+                            )
                         }
                     }
                 }
@@ -975,7 +1042,7 @@ private fun AttachmentItem(attachment: ChatAttachment, isUser: Boolean) {
 }
 
 @Composable
-private fun StreamingRow(text: String, agentName: String) {
+private fun StreamingRow(text: String, agentName: String, onStop: () -> Unit = {}) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Start
@@ -1004,6 +1071,18 @@ private fun StreamingRow(text: String, agentName: String) {
                     }
                 } else {
                     MarkdownText(text + "\n\n▍")
+                }
+                TextButton(
+                    onClick = onStop,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_speech_stop),
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("停止生成", style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -1160,6 +1239,12 @@ private fun DictationStrip(partialText: String, onStop: () -> Unit) {
 private fun ChatInput(
     value: String,
     enabled: Boolean,
+    isStreaming: Boolean = false,
+    queuedCount: Int = 0,
+    onStop: () -> Unit = {},
+    onQueue: () -> Unit = {},
+    onInterrupt: () -> Unit = {},
+    onClearQueue: () -> Unit = {},
     pending: List<PendingAttachment>,
     importing: Boolean,
     canSend: Boolean,
@@ -1277,6 +1362,7 @@ private fun ChatInput(
                                 listening && voicePartialText.isNotBlank() -> voicePartialText
                                 listening -> "正在聆听…"
                                 voiceMode -> "点麦克风说话，自动发送"
+                                isStreaming -> "输入内容，可排队或插话…"
                                 else -> "发消息给$agentName…"
                             },
                             maxLines = 1,
@@ -1292,13 +1378,15 @@ private fun ChatInput(
                         if (!voiceMode) {
                             IconButton(
                                 onClick = { if (dictating) onDictationStop() else onDictationClick() },
-                                enabled = enabled && !importing
+                                enabled = enabled && !importing && !isStreaming
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_mic),
                                     contentDescription = if (dictating) "停止语音输入" else "语音输入（说话转文字）",
                                     tint = if (dictating) MaterialTheme.colorScheme.error
-                                    else MaterialTheme.colorScheme.primary,
+                                    else MaterialTheme.colorScheme.primary.copy(
+                                        alpha = if (isStreaming) 0.4f else 1f
+                                    ),
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -1306,19 +1394,55 @@ private fun ChatInput(
                     }
                 )
                 Spacer(Modifier.width(8.dp))
-                IconButton(
-                    onClick = onSend,
-                    enabled = enabled && canSend,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "发送",
-                        tint = MaterialTheme.colorScheme.onPrimary
-                    )
+                if (isStreaming) {
+                    // 回复中：有输入时提供“排队/插话”，否则显示停止生成
+                    if (canSend) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = onQueue,
+                                enabled = enabled,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("排队", style = MaterialTheme.typography.labelMedium)
+                            }
+                            TextButton(
+                                onClick = onInterrupt,
+                                enabled = enabled,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("插话", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onStop,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_speech_stop),
+                                contentDescription = "停止生成",
+                                tint = MaterialTheme.colorScheme.onError
+                            )
+                        }
+                    }
+                } else {
+                    IconButton(
+                        onClick = onSend,
+                        enabled = enabled && canSend,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "发送",
+                            tint = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
                 }
             }
         }

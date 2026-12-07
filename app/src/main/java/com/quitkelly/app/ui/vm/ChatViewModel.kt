@@ -19,7 +19,10 @@ import com.quitkelly.app.util.CallAudio
 import com.quitkelly.app.util.formatNewsTime
 import java.time.LocalDate
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +32,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 尚未与智能体对话时展示的默认推荐提问。 */
 val DEFAULT_QUICK_PROMPTS = listOf(
@@ -70,7 +74,13 @@ data class ChatUiState(
     /** 朗读中是否允许说话打断（barge-in）。 */
     val bargeInArmed: Boolean = false,
     /** 根据对话动态生成的推荐提问；首屏或新会话时用默认值。 */
-    val quickPrompts: List<String> = DEFAULT_QUICK_PROMPTS
+    val quickPrompts: List<String> = DEFAULT_QUICK_PROMPTS,
+    /** 本轮可撤回的用户消息 id（最近一条自己发的消息）。 */
+    val undoableUserMessageId: Long? = null,
+    /** 回复过程中输入并排队等待发送的消息。 */
+    val queuedMessages: List<String> = emptyList(),
+    /** 回复被用户主动中止（停止生成/插话）时的提示。 */
+    val generationStopped: Boolean = false
 )
 
 /** 通话阶段：拨号 → 接通中 → 通话中。 */
@@ -90,6 +100,15 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
 
     /** 本次通话的对话记录（用户与智能体轮次），挂断时用于生成小结。 */
     private val callTranscript = mutableListOf<Pair<String, String>>()
+
+    /** 当前正在进行的生成任务，用于停止生成/插话时取消。 */
+    private var generationJob: Job? = null
+
+    /** 本轮正在进行的模型请求对应的会话 id，供插话/停止后落库使用。 */
+    private var generationSessionId: String? = null
+
+    /** 被中止时已经生成的正文（用于把半成品落库）。 */
+    private var partialAnswer = StringBuilder()
 
     /** 当前正在朗读的文本（归一化），用于 barge-in 时区分用户插话与 TTS 回声。 */
     private var speakingText = ""
@@ -448,7 +467,10 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                     messages = emptyList(),
                     pendingAttachments = emptyList(),
                     error = null,
-                    quickPrompts = DEFAULT_QUICK_PROMPTS
+                    quickPrompts = DEFAULT_QUICK_PROMPTS,
+                    undoableUserMessageId = null,
+                    queuedMessages = emptyList(),
+                    generationStopped = false
                 )
             }
         }
@@ -466,7 +488,10 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 messages = emptyList(),
                 pendingAttachments = emptyList(),
                 error = null,
-                quickPrompts = DEFAULT_QUICK_PROMPTS
+                quickPrompts = DEFAULT_QUICK_PROMPTS,
+                undoableUserMessageId = null,
+                queuedMessages = emptyList(),
+                generationStopped = false
             )
         }
     }
@@ -633,6 +658,70 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** 用户主动中止的生成方式。 */
+    private enum class StopReason { NONE, USER_STOP, INTERRUPT, RECALL }
+    private var stopReason = StopReason.NONE
+    private var pendingInterruptText: String? = null
+
+    /** 停止生成：取消当前请求，把已生成的部分正文落库。 */
+    fun stopGeneration() {
+        if (!_state.value.isStreaming) return
+        stopReason = StopReason.USER_STOP
+        generationJob?.cancel()
+    }
+
+    /**
+     * 插话：立即中止当前回复，并把新输入作为下一条消息发送。
+     * 若当前没有在回复，则等同于普通发送。
+     */
+    fun interruptWith(input: String) {
+        val text = input.trim()
+        if (text.isBlank()) return
+        if (!_state.value.isStreaming) {
+            send(text)
+            return
+        }
+        pendingInterruptText = text
+        stopReason = StopReason.INTERRUPT
+        generationJob?.cancel()
+    }
+
+    /** 把输入加入队列，等待当前回复完成后自动依次发送。 */
+    fun queueMessage(input: String) {
+        val text = input.trim()
+        if (text.isBlank() || text.length > 2000) return
+        _state.update { it.copy(queuedMessages = it.queuedMessages + text) }
+    }
+
+    fun removeQueued(index: Int) {
+        _state.update { it.copy(queuedMessages = it.queuedMessages.filterIndexed { i, _ -> i != index }) }
+    }
+
+    fun clearQueue() {
+        _state.update { it.copy(queuedMessages = emptyList()) }
+    }
+
+    fun dismissGenerationStopped() {
+        _state.update { it.copy(generationStopped = false) }
+    }
+
+    /** 撤回最近一条自己发的消息（连同其后 AI 的回复）。 */
+    fun recallMessage() {
+        val uid = _state.value.undoableUserMessageId ?: return
+        val sessionId = _state.value.currentSessionId ?: return
+        if (_state.value.isStreaming && generationJob?.isActive == true) {
+            stopReason = StopReason.RECALL
+            generationJob?.cancel()
+        } else {
+            viewModelScope.launch {
+                container.database.chatDao().deleteFrom(sessionId, uid)
+                _state.update {
+                    it.copy(undoableUserMessageId = null, error = null, generationStopped = false)
+                }
+            }
+        }
+    }
+
     fun send(input: String) {
         val text = input.trim()
         val pending = _state.value.pendingAttachments
@@ -653,13 +742,22 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
 
-        viewModelScope.launch {
+        // 新一轮生成：重置中止标记与缓冲
+        stopReason = StopReason.NONE
+        pendingInterruptText = null
+        generationSessionId = sessionId
+        partialAnswer = StringBuilder()
+
+        generationJob = viewModelScope.launch {
+            val myJob = coroutineContext[Job]
+            var userMessageId: Long = -1L
             _state.update {
                 it.copy(
                     isStreaming = true,
                     streamingText = "",
                     error = null,
                     hasApiKey = true,
+                    generationStopped = false,
                     callStatus = if (it.callActive) "思考中…" else it.callStatus
                 )
             }
@@ -667,7 +765,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 val dao = container.database.chatDao()
                 val history = dao.recent(sessionId, 20).sortedBy { it.createdAt }
                 val attachmentsJson = container.attachmentStore.toJson(pending)
-                dao.insert(
+                userMessageId = dao.insert(
                     ChatMessageEntity(
                         role = "user",
                         content = text,
@@ -676,6 +774,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                         sessionId = sessionId
                     )
                 )
+                _state.update { it.copy(undoableUserMessageId = userMessageId) }
                 if (_state.value.callActive && text.isNotBlank()) {
                     callTranscript.add("user" to text)
                     _state.update { it.copy(callDialogue = callTranscript.toList()) }
@@ -747,15 +846,15 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                     add(AiMessage("user", promptText, imageUrls))
                 }
 
-                val builder = StringBuilder()
+                val builder = partialAnswer
                 container.deepSeekClient.stream(apiKey, settings.model, messages).collect { delta ->
                     builder.append(delta)
                     _state.update { it.copy(streamingText = visibleStreamText(builder.toString())) }
                 }
 
+                // 正常完成
                 val (answer, suggestions) = parseAnswer(builder.toString())
                 if (answer.isBlank()) throw IllegalStateException("模型没有返回内容")
-                // 根据本次回答动态更新推荐提问；模型没给推荐时保留原样
                 if (!suggestions.isNullOrEmpty()) {
                     _state.update { it.copy(quickPrompts = suggestions) }
                 }
@@ -778,10 +877,8 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 }
                 _state.update { it.copy(isStreaming = false, streamingText = "") }
 
-                // 语音模式下自动朗读回复
                 if (_state.value.voiceMode && _state.value.autoSpeak) {
                     if (_state.value.callActive && !_state.value.callMuted) {
-                        // 通话中：朗读时同步开启识别，用户随时开口即可打断（barge-in）
                         speakingText = normalizeForMatch(answer)
                         _state.update {
                             it.copy(callStatus = "回答中…（可直接插话）", bargeInArmed = true)
@@ -793,6 +890,84 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                     }
                     container.speechPlayer.speak("chat:$assistantId", answer)
                 }
+
+                // 当前回复完成后，自动发送队列中的下一条
+                val nextQueued = _state.value.queuedMessages.firstOrNull()
+                if (!nextQueued.isNullOrBlank()) {
+                    _state.update { it.copy(queuedMessages = it.queuedMessages.drop(1)) }
+                    send(nextQueued)
+                }
+            } catch (ce: CancellationException) {
+                // 用户主动中止：在非取消上下文中完成落库与状态复位
+                withContext(NonCancellable) {
+                    val reason = stopReason
+                    stopReason = StopReason.NONE
+                    val dao = container.database.chatDao()
+                    when (reason) {
+                        StopReason.RECALL -> {
+                            if (userMessageId > 0) dao.deleteFrom(sessionId, userMessageId)
+                            _state.update {
+                                it.copy(
+                                    isStreaming = false,
+                                    streamingText = "",
+                                    undoableUserMessageId = null,
+                                    generationStopped = false,
+                                    bargeInArmed = false,
+                                    callStatus = if (it.callActive) "正在聆听…" else it.callStatus
+                                )
+                            }
+                        }
+                        StopReason.USER_STOP, StopReason.INTERRUPT -> {
+                            val (answer, _) = parseAnswer(partialAnswer.toString())
+                            if (answer.isNotBlank()) {
+                                val marker = if (reason == StopReason.USER_STOP) {
+                                    "\n\n（已停止生成）"
+                                } else {
+                                    "\n\n（已插话中止）"
+                                }
+                                dao.insert(
+                                    ChatMessageEntity(
+                                        role = "assistant",
+                                        content = answer + marker,
+                                        createdAt = System.currentTimeMillis(),
+                                        sessionId = sessionId
+                                    )
+                                )
+                            }
+                            _state.update {
+                                it.copy(
+                                    isStreaming = false,
+                                    streamingText = "",
+                                    generationStopped = reason == StopReason.USER_STOP,
+                                    bargeInArmed = false,
+                                    callStatus = if (it.callActive) "正在聆听…" else it.callStatus
+                                )
+                            }
+                            if (_state.value.callActive) scheduleRelisten(delayMs = 500)
+                            // 停止后当前回复已结束，继续发送排队中的下一条
+                            val nextQueued = _state.value.queuedMessages.firstOrNull()
+                            if (reason == StopReason.USER_STOP && !nextQueued.isNullOrBlank()) {
+                                _state.update { it.copy(queuedMessages = it.queuedMessages.drop(1)) }
+                                send(nextQueued)
+                            }
+                        }
+                        StopReason.NONE -> {
+                            _state.update {
+                                it.copy(
+                                    isStreaming = false,
+                                    streamingText = "",
+                                    bargeInArmed = false
+                                )
+                            }
+                        }
+                    }
+                    // 插话：状态已复位，立即发送新输入
+                    val next = pendingInterruptText
+                    pendingInterruptText = null
+                    if (reason == StopReason.INTERRUPT && !next.isNullOrBlank()) {
+                        send(next)
+                    }
+                }
             } catch (t: Throwable) {
                 _state.update {
                     it.copy(
@@ -801,11 +976,16 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                         error = t.message ?: "请求失败，请稍后重试"
                     )
                 }
-                // 通话中出错也要回到聆听，避免通话卡死
                 if (_state.value.callActive) scheduleRelisten(delayMs = 1200)
+            } finally {
+                // 插话/排队已经启动了新一轮 send，不要覆盖新的 job 引用
+                if (generationJob === myJob) generationJob = null
             }
         }
     }
+
+    /** 队列里的下一条（供 UI 展示数量用）。 */
+    fun queuedCount(): Int = _state.value.queuedMessages.size
 
     fun clearChat() {
         if (_state.value.isStreaming) return
@@ -821,7 +1001,10 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 it.copy(
                     error = null,
                     pendingAttachments = emptyList(),
-                    quickPrompts = DEFAULT_QUICK_PROMPTS
+                    quickPrompts = DEFAULT_QUICK_PROMPTS,
+                    undoableUserMessageId = null,
+                    queuedMessages = emptyList(),
+                    generationStopped = false
                 )
             }
         }
@@ -843,7 +1026,10 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 messages = emptyList(),
                 pendingAttachments = emptyList(),
                 error = null,
-                quickPrompts = DEFAULT_QUICK_PROMPTS
+                quickPrompts = DEFAULT_QUICK_PROMPTS,
+                undoableUserMessageId = null,
+                queuedMessages = emptyList(),
+                generationStopped = false
             )
         }
     }
