@@ -20,7 +20,13 @@ data class MemoryUiState(
     val importing: Boolean = false,
     val count: Int = 0,
     val message: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    /** 语音听写是否进行中。 */
+    val dictating: Boolean = false,
+    /** 语音听写的实时识别文字。 */
+    val voicePartialText: String = "",
+    /** 语音识别错误提示。 */
+    val voiceError: String? = null
 )
 
 class MemoryViewModel(private val container: AppContainer) : ViewModel() {
@@ -28,12 +34,48 @@ class MemoryViewModel(private val container: AppContainer) : ViewModel() {
     private val _state = MutableStateFlow(MemoryUiState())
     val state: StateFlow<MemoryUiState> = _state.asStateFlow()
 
+    /** 语音听写的一次性结果：识别成功后回填输入框，由 UI 消费后清空。 */
+    private val _dictationResult = MutableStateFlow<String?>(null)
+    val dictationResult: StateFlow<String?> = _dictationResult.asStateFlow()
+
     init {
         viewModelScope.launch {
             container.memoryRepository.allFlow.collect { list ->
                 _state.update { it.copy(memories = list, count = list.size) }
             }
         }
+        viewModelScope.launch {
+            container.speechInput.state.collect { voice ->
+                _state.update {
+                    it.copy(
+                        dictating = voice.listening,
+                        voicePartialText = voice.partialText,
+                        voiceError = voice.error
+                    )
+                }
+            }
+        }
+    }
+
+    /** 开始语音听写（说话转文字），识别结果只回填输入框，不自动生成记忆。权限由 UI 层申请。 */
+    fun startDictation() {
+        if (_state.value.importing) return
+        container.speechInput.clearError()
+        _dictationResult.value = null
+        container.speechInput.start { text -> _dictationResult.value = text }
+    }
+
+    /** UI 消费掉听写结果，避免重复回填。 */
+    fun consumeDictation() {
+        _dictationResult.value = null
+    }
+
+    fun stopDictation() {
+        container.speechInput.stop()
+    }
+
+    fun dismissVoiceError() {
+        container.speechInput.clearError()
     }
 
     fun onQueryChange(value: String) {

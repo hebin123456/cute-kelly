@@ -1,8 +1,15 @@
 package com.quitkelly.app.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,12 +54,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.quitkelly.app.KellyApp
+import com.quitkelly.app.R
 import com.quitkelly.app.data.MemoryEntity
 import com.quitkelly.app.ui.components.KellyTopBar
 import com.quitkelly.app.ui.components.MessageBanner
@@ -86,6 +97,37 @@ fun MemoryScreen() {
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) viewModel.addFile(uri) }
 
+    val dictationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> if (granted) viewModel.startDictation() }
+
+    fun requestDictation() {
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            viewModel.startDictation()
+        } else {
+            dictationPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    // 语音听写结果：追加到草稿框（已有文字则接在后面），随后消费掉事件
+    val dictationResult by viewModel.dictationResult.collectAsStateWithLifecycle()
+    LaunchedEffect(dictationResult) {
+        dictationResult?.let { spoken ->
+            if (spoken.isNotBlank()) {
+                draft = if (draft.isBlank()) spoken else "$draft$spoken"
+            }
+            viewModel.consumeDictation()
+        }
+    }
+
+    // 离开页面时停止听写，避免后台继续占用麦克风
+    DisposableEffect(Unit) {
+        onDispose { viewModel.stopDictation() }
+    }
+
     LaunchedEffect(state.message) {
         state.message?.let { message ->
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
@@ -115,7 +157,7 @@ fun MemoryScreen() {
         ) {
             item {
                 MessageBanner(
-                    text = "支持文字，以及 PDF / PPTX / DOCX / TXT 文件。导入后可在对话中直接提问，凯小丽会自动引用相关记忆。"
+                    text = "支持文字（可直接点麦克风说话转文字），以及 PDF / PPTX / DOCX / TXT 文件。导入后可在对话中直接提问，凯小丽会自动引用相关记忆。"
                 )
             }
 
@@ -123,13 +165,23 @@ fun MemoryScreen() {
                 AddMemoryCard(
                     draft = draft,
                     importing = state.importing,
+                    dictating = state.dictating,
+                    voicePartialText = state.voicePartialText,
                     onDraftChange = { draft = it },
                     onAddText = {
                         viewModel.addText(draft)
                         draft = ""
                     },
-                    onPickFile = { filePicker.launch(arrayOf("*/*")) }
+                    onPickFile = { filePicker.launch(arrayOf("*/*")) },
+                    onDictationClick = { requestDictation() },
+                    onDictationStop = viewModel::stopDictation
                 )
+            }
+
+            state.voiceError?.let { error ->
+                item {
+                    MessageBanner(text = error, isError = true, onDismiss = viewModel::dismissVoiceError)
+                }
             }
 
             state.error?.let { error ->
@@ -215,9 +267,13 @@ fun MemoryScreen() {
 private fun AddMemoryCard(
     draft: String,
     importing: Boolean,
+    dictating: Boolean,
+    voicePartialText: String,
     onDraftChange: (String) -> Unit,
     onAddText: () -> Unit,
-    onPickFile: () -> Unit
+    onPickFile: () -> Unit,
+    onDictationClick: () -> Unit,
+    onDictationStop: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -232,9 +288,30 @@ private fun AddMemoryCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 80.dp, max = 200.dp),
-                placeholder = { Text("输入想让凯小丽记住的内容，例如：我的投资偏好、常用术语…") },
+                placeholder = {
+                    Text(
+                        if (dictating) "正在聆听，请说出想记住的内容…"
+                        else "输入想让凯小丽记住的内容，也可点麦克风说话，例如：我的投资偏好…"
+                    )
+                },
+                trailingIcon = {
+                    IconButton(
+                        onClick = { if (dictating) onDictationStop() else onDictationClick() },
+                        enabled = !importing
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_mic),
+                            contentDescription = if (dictating) "停止语音输入" else "语音输入（说话转文字）",
+                            tint = if (dictating) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.primary
+                        )
+                    }
+                },
                 shape = RoundedCornerShape(12.dp)
             )
+            if (dictating) {
+                DictationStrip(partialText = voicePartialText, onStop = onDictationStop)
+            }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Button(
@@ -252,6 +329,50 @@ private fun AddMemoryCard(
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 }
             }
+        }
+    }
+}
+
+/** 语音听写进行中的提示条：显示实时识别文字，并提供“完成”按钮结束听写。 */
+@Composable
+private fun DictationStrip(partialText: String, onStop: () -> Unit) {
+    val infiniteTransition = rememberInfiniteTransition(label = "memoryDictatingPulse")
+    val alpha by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "memoryDictatingPulse"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_mic),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error.copy(alpha = alpha),
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = if (partialText.isNotBlank()) partialText else "正在聆听，请说话…",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(8.dp))
+        TextButton(
+            onClick = onStop,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+        ) {
+            Text("完成", style = MaterialTheme.typography.labelMedium)
         }
     }
 }
