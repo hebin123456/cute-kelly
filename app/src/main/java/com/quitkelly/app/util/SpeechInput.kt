@@ -39,14 +39,19 @@ class SpeechInput(context: Context) {
         get() = runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }
             .getOrDefault(false)
 
+    /** 是否有一个识别会话正在进行。比 state.listening 更可靠：
+     *  用户说完(onEndOfSpeech)到出结果(onResults)之间仍算“进行中”，
+     *  调用方据此判断是否真的需要重新聆听，避免在出结果前误重启丢掉话音。 */
+    val isActive: Boolean get() = running
+
     fun start(onResult: (String) -> Unit) {
-        // 防重入：通话中 barge-in、朗读完成回调、错误重听可能在极短时间内都调用 start。
-        // 若上一次识别仍在进行，先安全停止并作废旧会话回调，避免系统返回 ERROR_CLIENT(5)
-        // 以及旧会话迟到的 onError/onResults 污染新会话状态。
+        // 防重入：若已有识别会话正在进行，只替换结果回调，**绝不重启**。
+        // 重启会 generation++ 并把正在处理的 onResults 当作旧会话丢弃，
+        // 这正是“说半天没有输入”的根因——用户说的话在出结果前被打断。
+        // 通话 barge-in / 朗读完成 / 错误重听都可能与用户说话重叠，必须复用会话。
         if (running) {
-            generation++
-            runCatching { recognizer?.stopListening() }
-            running = false
+            this.onResult = onResult
+            return
         }
         val myGen = ++generation
         this.onResult = onResult
@@ -73,8 +78,8 @@ class SpeechInput(context: Context) {
             override fun onBufferReceived(buffer: ByteArray?) = Unit
 
             override fun onEndOfSpeech() {
-                if (stale()) return
-                _state.value = _state.value.copy(listening = false)
+                // 不清除 listening：会话仍在进行，马上会来 onResults/onError。
+                // 若此处置 false，调用方会误判“没在听”而重启识别，丢掉用户刚说的话。
             }
 
             override fun onError(error: Int) {
@@ -107,8 +112,14 @@ class SpeechInput(context: Context) {
                     ?.firstOrNull()
                     .orEmpty()
                     .trim()
-                _state.value = VoiceInputState()
-                if (text.isNotEmpty()) onResult?.invoke(text)
+                if (text.isNotEmpty()) {
+                    _state.value = VoiceInputState()
+                    onResult?.invoke(text)
+                } else {
+                    // 识别到但内容为空：当作可重试的“没听清”，让通话侧自动重新聆听，
+                    // 而不是静默结束导致“说半天没反应”。
+                    _state.value = VoiceInputState(error = "没有听清，请再说一次", errorFatal = false)
+                }
             }
 
             override fun onPartialResults(partialResults: Bundle?) {

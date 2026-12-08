@@ -187,7 +187,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                 // 网络/服务等致命错误不再重试，避免错误提示无限闪现
                 if (_state.value.callActive && _state.value.callPhase == CallPhase.IN_CALL &&
                     !_state.value.callMuted && !_state.value.bargeInArmed &&
-                    voice.error != null && !voice.errorFatal && !voice.listening) {
+                    voice.error != null && !voice.errorFatal && !container.speechInput.isActive) {
                     scheduleRelisten(delayMs = 900)
                 }
             }
@@ -202,7 +202,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
                     // 清掉标记；若识别仍在监听则复用，否则重新聆听。
                     speakingText = ""
                     _state.update { it.copy(bargeInArmed = false) }
-                    if (!s.listening) scheduleRelisten(delayMs = 350)
+                    if (!container.speechInput.isActive) scheduleRelisten(delayMs = 350)
                 } else {
                     scheduleRelisten(delayMs = 350)
                 }
@@ -225,7 +225,7 @@ class ChatViewModel(private val container: AppContainer) : ViewModel() {
             delay(delayMs)
             val s = _state.value
             if (s.callActive && !s.callMuted && s.callPhase == CallPhase.IN_CALL &&
-                !s.isStreaming && !s.listening) {
+                !s.isStreaming && !container.speechInput.isActive) {
                 container.speechInput.clearError()
                 _state.update {
                     it.copy(callStatus = "正在聆听…", voiceError = null, voiceErrorFatal = false)
