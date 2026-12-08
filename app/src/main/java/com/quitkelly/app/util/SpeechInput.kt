@@ -35,6 +35,14 @@ class SpeechInput(context: Context) {
     /** 会话代号：每次 start 递增，回调里只接受当前代号，忽略被停止的旧会话迟到的回调。 */
     private var generation = 0
 
+    /** 识别引擎模式：不同设备可用的引擎不同（系统默认 / 在线 / 离线），自动探测哪种可用。 */
+    private enum class EngineMode { DEFAULT, ONLINE, OFFLINE }
+    /** 探测顺序；某模式识别成功后会被提到最前，下次优先使用，避免每次都重新探测。 */
+    private val engineModes = mutableListOf(EngineMode.DEFAULT, EngineMode.ONLINE, EngineMode.OFFLINE)
+    private var engineModeIndex = 0
+    private val engineMode: EngineMode get() = engineModes[engineModeIndex]
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
     val available: Boolean
         get() = runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }
             .getOrDefault(false)
@@ -53,6 +61,11 @@ class SpeechInput(context: Context) {
             this.onResult = onResult
             return
         }
+        startInternal(onResult)
+    }
+
+    /** 真正启动一次识别会话（调用前须确保未在 running）。 */
+    private fun startInternal(onResult: (String) -> Unit) {
         val myGen = ++generation
         this.onResult = onResult
         _state.value = VoiceInputState(listening = true)
@@ -85,6 +98,8 @@ class SpeechInput(context: Context) {
             override fun onError(error: Int) {
                 if (stale()) return
                 running = false
+                // 引擎相关错误先尝试在线/离线自动回退，避免设备缺离线包或有网无 GMS 时直接卡死
+                if (fallbackEngine(error)) return
                 // 可重试错误（没听清/超时/客户端冲突）fatal=false；服务不可用类 fatal=true，避免通话里无限重听
                 val (message, fatal) = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH -> "没有听清，请再说一次" to false
@@ -98,7 +113,7 @@ class SpeechInput(context: Context) {
                         "语音识别服务不可用，请检查网络或系统语音设置" to true
                     SpeechRecognizer.ERROR_SERVER -> "语音识别服务暂时不可用" to true
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
-                        "系统不支持中文离线识别，请在系统设置中下载中文语音包" to true
+                        "当前设备没有可用的中文语音识别引擎，请检查系统语音设置" to true
                     else -> "语音识别失败（代码 $error）" to false
                 }
                 _state.value = VoiceInputState(error = message, errorFatal = fatal)
@@ -113,6 +128,13 @@ class SpeechInput(context: Context) {
                     .orEmpty()
                     .trim()
                 if (text.isNotEmpty()) {
+                    // 识别成功：把当前引擎模式提到探测顺序最前，下次直接用它
+                    val successMode = engineMode
+                    if (engineModeIndex > 0) {
+                        engineModes.removeAt(engineModeIndex)
+                        engineModes.add(0, successMode)
+                    }
+                    engineModeIndex = 0
                     _state.value = VoiceInputState()
                     onResult?.invoke(text)
                 } else {
@@ -139,11 +161,19 @@ class SpeechInput(context: Context) {
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+            // 语言格式：国产离线引擎多认下划线 zh_CN，在线引擎认 zh-CN；按模式分别用兼容写法
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE,
+                if (engineMode == EngineMode.ONLINE) "zh-CN" else "zh_CN"
+            )
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话…")
-            // 国内设备大多无 GMS，在线识别会直接报 ERROR_NETWORK；优先用本地离线引擎
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            // 不写死离线：不同设备可用引擎不同。默认让系统自选，报错后再自动回退离线/在线。
+            when (engineMode) {
+                EngineMode.OFFLINE -> putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                EngineMode.ONLINE -> putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+                EngineMode.DEFAULT -> Unit
+            }
         }
         try {
             recognizer.startListening(intent)
@@ -152,6 +182,31 @@ class SpeechInput(context: Context) {
             running = false
             _state.value = VoiceInputState(error = "无法启动语音识别：${t.message ?: "未知错误"}")
         }
+    }
+
+    /**
+     * 识别引擎回退：引擎相关错误（无离线中文包 / 在线不可达 / 服务异常）说明当前模式不可用，
+     * 按探测顺序切换到下一个模式延时重启，直到某种模式可用或全部试完。
+     * 返回 true 表示已安排回退，调用方不应再把该错误当作致命错误上报。
+     */
+    private fun fallbackEngine(error: Int): Boolean {
+        val engineError = when (error) {
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+            SpeechRecognizer.ERROR_SERVER,
+            SpeechRecognizer.ERROR_NETWORK,
+            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> true
+            else -> false
+        }
+        // 非引擎错误、或已试完所有模式 → 交回调用方按普通错误处理
+        if (!engineError || engineModeIndex >= engineModes.lastIndex) return false
+        engineModeIndex++
+        running = false
+        val cb = onResult ?: return false
+        _state.value = VoiceInputState(error = "正在切换语音识别引擎…", errorFatal = false)
+        mainHandler.postDelayed({
+            if (!running) startInternal(cb)
+        }, 250)
+        return true
     }
 
     fun stop() {
