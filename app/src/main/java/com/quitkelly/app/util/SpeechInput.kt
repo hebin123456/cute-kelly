@@ -161,11 +161,10 @@ class SpeechInput(context: Context) {
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
-            // 语言格式：国产离线引擎多认下划线 zh_CN，在线引擎认 zh-CN；按模式分别用兼容写法
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE,
-                if (engineMode == EngineMode.ONLINE) "zh-CN" else "zh_CN"
-            )
+            // 必须用标准 BCP-47 格式 zh-CN（连字符）。zh_CN 非合法 locale，
+            // 会导致引擎回退到系统默认语言（英文设备就只识别英文）。
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话…")
             // 不写死离线：不同设备可用引擎不同。默认让系统自选，报错后再自动回退离线/在线。
